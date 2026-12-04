@@ -30,6 +30,27 @@ add_executable(atm_simulator
 )
 target_link_libraries(atm_simulator PRIVATE bank_core)
 
+if (WIN32)
+    add_executable(atm_gui WIN32
+        src/gui/ATMWindow.cpp
+        src/gui/main_gui.cpp
+    )
+    target_link_libraries(atm_gui PRIVATE
+        bank_core
+        gdiplus
+        comctl32
+        dwmapi
+        gdi32
+        user32
+    )
+    target_compile_definitions(atm_gui PRIVATE UNICODE _UNICODE)
+    if (MSVC)
+        target_compile_options(atm_gui PRIVATE /W4 /permissive-)
+    else()
+        target_compile_options(atm_gui PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()
+
 enable_testing()
 add_executable(test_bank_system
     tests/test_bank_system.cpp

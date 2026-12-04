@@ -18,7 +18,10 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
 │   ├── Exceptions.hpp
 │   ├── SavingsAccount.hpp
 │   ├── Transaction.hpp
-│   └── Utils.hpp
+│   ├── Utils.hpp
+│   └── gui/
+│       ├── ATMWindow.hpp
+│       └── Theme.hpp
 ├── src/
 │   ├── ATM.cpp
 │   ├── Account.cpp
@@ -27,7 +30,10 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
 │   ├── SavingsAccount.cpp
 │   ├── Transaction.cpp
 │   ├── Utils.cpp
-│   └── main.cpp
+│   ├── main.cpp
+│   └── gui/
+│       ├── ATMWindow.cpp
+│       └── main_gui.cpp
 ├── tests/
 │   └── test_bank_system.cpp
 └── docs/
@@ -61,6 +67,11 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
    - **`transactions.txt`**: Persists structured transaction history used for each account's Mini-Statement (last 10 transactions).
    - **`audit.txt`**: Appends timestamped `[YYYY-MM-DD HH:MM:SS] [SUCCESS|FAILED] [EVENT]` records for every login, lockout, unlock, deposit, withdrawal, transfer, account creation, and validation failure.
 
+5. **Native Windows Desktop GUI (`atm_gui.exe`)**
+   - Built with pure C++17 + **Win32 API & GDI+** (zero external libraries or downloads) in a modern dark fintech theme (`Segoe UI`, rounded cards, double-buffered rendering, Windows dark title bar).
+   - Shares the exact same `bank_core` library and data files (`accounts.txt`, `transactions.txt`, `audit.txt`) with the console application (`atm_simulator.exe`).
+   - Features an interactive on-screen **PIN Keypad** (+ full keyboard support), clickable demo account presets, quick amount chips (`100`–`5,000 EGP`), polymorphic Overview & Details dashboard, Mini-Statement table, Savings Interest calculator, Compare Accounts (`==`/`<`) screen, Admin Unlock panel, and an in-app scrollable **Audit Log Viewer**.
+
 ---
 
 ## Build & Run Instructions
@@ -71,14 +82,28 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++
 cmake --build build
 ctest --test-dir build --output-on-failure
+
+# Launch the Desktop GUI
+.\build\atm_gui.exe
+
+# Or launch the Console CLI
 .\build\atm_simulator.exe
 ```
 
 ### Option 2: Direct `g++` Compilation
 
+Console CLI:
+
 ```powershell
 g++ -std=c++17 -Wall -Wextra -Wpedantic -Iinclude src/Utils.cpp src/Transaction.cpp src/AuditLogger.cpp src/Account.cpp src/SavingsAccount.cpp src/CheckingAccount.cpp src/ATM.cpp src/main.cpp -o atm_simulator.exe
 .\atm_simulator.exe
+```
+
+Desktop GUI (Windows / MinGW64):
+
+```powershell
+g++ -std=c++17 -Wall -Wextra -Wpedantic -DUNICODE -D_UNICODE -mwindows -Iinclude src/Utils.cpp src/Transaction.cpp src/AuditLogger.cpp src/Account.cpp src/SavingsAccount.cpp src/CheckingAccount.cpp src/ATM.cpp src/gui/ATMWindow.cpp src/gui/main_gui.cpp -o atm_gui.exe -lgdiplus -lcomctl32 -ldwmapi -lgdi32 -luser32
+.\atm_gui.exe
 ```
 
 To compile and run tests directly with `g++`:

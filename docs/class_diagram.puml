@@ -85,6 +85,7 @@ class ATM {
     +ATM(accountsFile, transactionsFile, auditFile, adminPin)
     +initialize() : void
     +login(accountNumber : string, pin : string) : Account&
+    +logout(account : Account&) : void
     +createSavingsAccount(...) : Account&
     +createCheckingAccount(...) : Account&
     +deposit(account : Account&, amount : double) : void
@@ -94,10 +95,23 @@ class ATM {
     +unlockAccount(accountNumber : string, adminPin : string) : void
     +compareAccounts(first : string, second : string) : string
     +getMiniStatement(accountNumber : string, maxCount : size_t) : vector<TransactionRecord>
+    +readAuditLog(maxLines : size_t) : vector<string>
     +findAccount(accountNumber : string) : Account*
     +saveAccounts() : void
     +saveTransactions() : void
     +run(in : istream&, out : ostream&) : void
+}
+
+class ATMWindow {
+    -atm_ : ATM&
+    -activeAccount_ : Account*
+    -hwnd_ : HWND
+    -currentPage_ : Page
+    -buttons_ : vector<UiButton>
+    --
+    +ATMWindow(atm : ATM&)
+    +create(instance : HINSTANCE, showCommand : int) : bool
+    +runMessageLoop() : int
 }
 
 class AuditLogger {
@@ -136,6 +150,8 @@ Account <|-- CheckingAccount
 ATM *-- "0..*" Account : manages
 ATM *-- "1" AuditLogger : owns
 ATM *-- "0..*" TransactionRecord : stores
+ATMWindow o-- "1" ATM : delegates to
+ATMWindow ..> Account : renders session
 
 BankException <|-- InsufficientFundsException
 BankException <|-- InvalidAmountException

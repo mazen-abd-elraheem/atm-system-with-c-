@@ -92,6 +92,7 @@ classDiagram
         +ATM(accountsFile, transactionsFile, auditFile, adminPin)
         +initialize() void
         +login(accountNumber: string, pin: string) Account&
+        +logout(account: Account&) void
         +createSavingsAccount(...) Account&
         +createCheckingAccount(...) Account&
         +deposit(account: Account&, amount: double) void
@@ -101,10 +102,22 @@ classDiagram
         +unlockAccount(accountNumber: string, adminPin: string) void
         +compareAccounts(first: string, second: string) string
         +getMiniStatement(accountNumber: string, maxCount: size_t) vector~TransactionRecord~
+        +readAuditLog(maxLines: size_t) vector~string~
         +findAccount(accountNumber: string) Account*
         +saveAccounts() void
         +saveTransactions() void
         +run(in: istream&, out: ostream&) void
+    }
+
+    class ATMWindow {
+        -ATM& atm_
+        -Account* activeAccount_
+        -HWND hwnd_
+        -Page currentPage_
+        -vector~UiButton~ buttons_
+        +ATMWindow(atm: ATM&)
+        +create(instance: HINSTANCE, showCommand: int) bool
+        +runMessageLoop() int
     }
 
     class AuditLogger {
@@ -144,6 +157,8 @@ classDiagram
     ATM *-- "0..*" Account : manages (unique_ptr)
     ATM *-- "1" AuditLogger : owns
     ATM *-- "0..*" TransactionRecord : stores
+    ATMWindow o-- "1" ATM : delegates to
+    ATMWindow ..> Account : renders active session
 
     BankException <|-- InsufficientFundsException
     BankException <|-- InvalidAmountException
@@ -168,6 +183,7 @@ classDiagram
 | **Composition** | `ATM` $\rightarrow$ `Account` (`unique_ptr`) | `ATM` owns and manages the lifecycle of polymorphic accounts loaded from or saved to `accounts.txt`. | تدير فئة `ATM` دورة حياة جميع الحسابات المحملة والمحفوظة في `accounts.txt`. |
 | **Composition** | `ATM` $\rightarrow$ `AuditLogger` | `ATM` logs every successful and failed login, transaction, lockout, and validation error to `audit.txt`. | تسجل `ATM` جميع العمليات الناجحة والفاشلة بالطابع الزمني في `audit.txt`. |
 | **Composition** | `ATM` $\rightarrow$ `TransactionRecord` | `ATM` records and persists structured account movements to `transactions.txt` for Mini-Statements. | تحفظ `ATM` حركات كل حساب في `transactions.txt` لعرض كشف الحساب المختصر. |
+| **Aggregation** | `ATMWindow` $\rightarrow$ `ATM` | Native Win32 + GDI+ GUI delegates all banking operations and validation directly to `ATM`. | تفوّض نافذة الواجهة الرسومية (`ATMWindow`) جميع العمليات البنكية والتدقيق مباشرة إلى فئة `ATM`. |
 | **Dependency** | `ATM`, `Account` hierarchy $\rightarrow$ `BankException` | Domain and input errors raise typed exceptions derived from `std::runtime_error`. | تُرمى استثناءات مخصصة عند تجاوز الرصيد أو إدخال قيم سالبة أو أخطاء PIN أو المدخلات غير الرقمية. |
 
 > [!TIP]

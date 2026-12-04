@@ -236,6 +236,10 @@ Account& ATM::login(const std::string& accountNumber, const std::string& pin) {
     }
 }
 
+void ATM::logout(const Account& account) {
+    logger_.log("LOGOUT", account.getAccountNumber(), true, "User logged out.");
+}
+
 Account& ATM::createSavingsAccount(const std::string& accountNumber,
                                    const std::string& holderName,
                                    const std::string& pin,
@@ -510,6 +514,28 @@ std::vector<TransactionRecord> ATM::getMiniStatement(const std::string& accountN
         return std::vector<TransactionRecord>(filtered.begin() + startOffset, filtered.end());
     }
     return filtered;
+}
+
+std::vector<std::string> ATM::readAuditLog(std::size_t maxLines) const {
+    std::vector<std::string> lines;
+    std::ifstream in(logger_.getFilePath());
+    if (!in.is_open()) {
+        return lines;
+    }
+
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::string trimmed = utils::trim(line);
+        if (!trimmed.empty()) {
+            lines.push_back(trimmed);
+        }
+    }
+
+    if (maxLines > 0 && lines.size() > maxLines) {
+        const auto startOffset = static_cast<std::ptrdiff_t>(lines.size() - maxLines);
+        return std::vector<std::string>(lines.begin() + startOffset, lines.end());
+    }
+    return lines;
 }
 
 const std::vector<std::unique_ptr<Account>>& ATM::getAccounts() const {

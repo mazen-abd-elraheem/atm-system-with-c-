@@ -167,12 +167,19 @@ void testPinLockoutPersistenceAndUnlock() {
         atmReloaded.unlockAccount("1001", bank::ATM::DEFAULT_ADMIN_PIN);
         bank::Account& loggedIn = atmReloaded.login("1001", "1234");
         require(!loggedIn.isLocked(), "Account unlocked and login succeeds");
+        atmReloaded.logout(loggedIn);
+
+        const auto auditEntries = atmReloaded.readAuditLog(50);
+        require(!auditEntries.empty(), "readAuditLog returns recorded entries");
+        require(auditEntries.back().find("[LOGOUT]") != std::string::npos,
+                "Latest audit entry is LOGOUT");
     }
 
     const std::string auditText = readFileText(auditFile);
     require(auditText.find("[ACCOUNT_LOCKED]") != std::string::npos, "Audit log records lockout");
     require(auditText.find("[ACCOUNT_UNLOCKED]") != std::string::npos, "Audit log records unlock");
     require(auditText.find("[SUCCESS] [LOGIN]") != std::string::npos, "Audit log records login success");
+    require(auditText.find("[SUCCESS] [LOGOUT]") != std::string::npos, "Audit log records logout");
 }
 
 void testTransfersMiniStatementAndPersistence() {

@@ -31,6 +31,7 @@ public:
 
     // Core banking API
     Account& login(const std::string& accountNumber, const std::string& pin);
+    void logout(const Account& account);
     Account& createSavingsAccount(const std::string& accountNumber,
                                   const std::string& holderName,
                                   const std::string& pin,
@@ -55,6 +56,7 @@ public:
 
     std::vector<TransactionRecord> getMiniStatement(const std::string& accountNumber,
                                                     std::size_t maxCount = 10) const;
+    std::vector<std::string> readAuditLog(std::size_t maxLines = 120) const;
 
     Account* findAccount(const std::string& accountNumber) const;
     const std::vector<std::unique_ptr<Account>>& getAccounts() const;
