@@ -34,6 +34,8 @@ public:
     // Security and state management
     void authenticate(const std::string& enteredPin);
     void unlock();
+    void lock();
+    void updateDetails(const std::string& newHolderName, const std::string& newPin, double newBalance);
 
     // Getters
     const std::string& getAccountNumber() const;

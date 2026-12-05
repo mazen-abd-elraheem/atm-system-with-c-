@@ -54,26 +54,38 @@ void ATM::initialize() {
 
 void ATM::seedDefaultAccounts() {
     accounts_.push_back(std::make_unique<SavingsAccount>(
-        "1001", "Ahmed Hassan", 5000.00, "1234",
+        "1001", "مازن عبد الرحيم محمد", 5000.00, "1234",
         SavingsAccount::DEFAULT_MINIMUM_BALANCE,
         SavingsAccount::DEFAULT_ANNUAL_INTEREST_RATE));
     addTransaction("1001", "ACCOUNT_OPENED", 5000.00, 5000.00, "Initial seeded Savings account");
 
     accounts_.push_back(std::make_unique<CheckingAccount>(
-        "2001", "Sara Mohamed", 1500.00, "4321",
+        "2001", "منه محمد علي عبد اللطيف", 1500.00, "4321",
         CheckingAccount::DEFAULT_OVERDRAFT_LIMIT,
         CheckingAccount::DEFAULT_OVERDRAFT_FEE));
     addTransaction("2001", "ACCOUNT_OPENED", 1500.00, 1500.00, "Initial seeded Checking account");
 
     accounts_.push_back(std::make_unique<SavingsAccount>(
-        "1002", "Omar Khaled", 2500.00, "5678",
+        "1002", "أحمد شريف عبد الصانع", 2500.00, "5678",
         SavingsAccount::DEFAULT_MINIMUM_BALANCE,
         SavingsAccount::DEFAULT_ANNUAL_INTEREST_RATE));
     addTransaction("1002", "ACCOUNT_OPENED", 2500.00, 2500.00, "Initial seeded Savings account");
 
+    accounts_.push_back(std::make_unique<CheckingAccount>(
+        "2002", "آيه مصطفي السيد", 3000.00, "2468",
+        CheckingAccount::DEFAULT_OVERDRAFT_LIMIT,
+        CheckingAccount::DEFAULT_OVERDRAFT_FEE));
+    addTransaction("2002", "ACCOUNT_OPENED", 3000.00, 3000.00, "Initial seeded Checking account");
+
+    accounts_.push_back(std::make_unique<SavingsAccount>(
+        "1003", "يوستينا عماد ميخائيل", 4200.00, "1357",
+        SavingsAccount::DEFAULT_MINIMUM_BALANCE,
+        SavingsAccount::DEFAULT_ANNUAL_INTEREST_RATE));
+    addTransaction("1003", "ACCOUNT_OPENED", 4200.00, 4200.00, "Initial seeded Savings account");
+
     saveAccounts();
     saveTransactions();
-    logger_.log("SYSTEM_INIT", "SYSTEM", true, "Seeded default sample accounts (1001, 2001, 1002).");
+    logger_.log("SYSTEM_INIT", "SYSTEM", true, "Seeded default sample accounts (1001, 2001, 1002, 2002, 1003).");
 }
 
 void ATM::loadAccounts() {
@@ -394,20 +406,23 @@ void ATM::transfer(Account& source, const std::string& targetAccountNumber, doub
             fee = checking->getLastFeeCharged();
         }
 
+        const std::string targetLabel = target->getAccountHolderName() + " (#" + target->getAccountNumber() + ")";
+        const std::string sourceLabel = source.getAccountHolderName() + " (#" + source.getAccountNumber() + ")";
+
         if (fee > 0.0) {
             addTransaction(source.getAccountNumber(), "TRANSFER_OUT", amount,
                            source.getBalance() + fee,
-                           "To #" + target->getAccountNumber() + " (overdraft triggered)");
+                           "To " + targetLabel + " (overdraft triggered)");
             addTransaction(source.getAccountNumber(), "OVERDRAFT_FEE", fee,
                            source.getBalance(),
-                           "Overdraft fee on transfer to #" + target->getAccountNumber());
+                           "Overdraft fee on transfer to " + targetLabel);
         } else {
             addTransaction(source.getAccountNumber(), "TRANSFER_OUT", amount,
-                           source.getBalance(), "To #" + target->getAccountNumber());
+                           source.getBalance(), "To " + targetLabel);
         }
 
         addTransaction(target->getAccountNumber(), "TRANSFER_IN", amount,
-                       target->getBalance(), "From #" + source.getAccountNumber());
+                       target->getBalance(), "From " + sourceLabel);
 
         saveAccounts();
         saveTransactions();
@@ -462,6 +477,41 @@ void ATM::unlockAccount(const std::string& accountNumber, const std::string& adm
     saveAccounts();
     logger_.log("ACCOUNT_UNLOCKED", account->getAccountNumber(), true,
                 "Account unlocked by administrator.");
+}
+
+bool ATM::verifyAdminPin(const std::string& adminPin) {
+    const bool ok = (utils::trim(adminPin) == adminPin_);
+    logger_.log("ADMIN_LOGIN", "ADMIN", ok,
+                ok ? "Administrator signed in." : "Invalid administrator PIN attempt.");
+    return ok;
+}
+
+const std::string& ATM::getAdminPin() const {
+    return adminPin_;
+}
+
+void ATM::adminUpdateAccount(const std::string& accountNumber,
+                             const std::string& newHolderName,
+                             const std::string& newPin,
+                             double newBalance,
+                             bool locked) {
+    const std::string cleanedAcc = utils::trim(accountNumber);
+    Account* account = findAccount(cleanedAcc);
+    if (!account) {
+        logger_.log("ADMIN_EDIT", cleanedAcc, false, "Account not found.");
+        throw AccountNotFoundException("Account #" + cleanedAcc + " was not found.");
+    }
+
+    account->updateDetails(newHolderName, newPin, newBalance);
+    if (locked) {
+        account->lock();
+    } else {
+        account->unlock();
+    }
+    saveAccounts();
+    logger_.log("ADMIN_EDIT", account->getAccountNumber(), true,
+                "Updated holder, PIN, balance (" + utils::formatCurrency(newBalance) +
+                "), status: " + (locked ? "LOCKED" : "ACTIVE") + ".");
 }
 
 std::string ATM::compareAccounts(const std::string& firstAccountNumber,

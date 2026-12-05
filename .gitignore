@@ -1,5 +1,6 @@
 # Build directories and compiled binaries
 build/
+build_vs/
 cmake-build-*/
 out/
 *.exe

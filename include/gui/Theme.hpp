@@ -16,31 +16,43 @@
 
 namespace bank::gui::theme {
 
-// Modern Dark Fintech / ATM Palette (ARGB)
-inline Gdiplus::Color BgCanvas()       { return Gdiplus::Color(255, 11, 17, 32); }   // #0B1120
-inline Gdiplus::Color BgSidebar()      { return Gdiplus::Color(255, 15, 23, 42); }   // #0F172A
-inline Gdiplus::Color BgCard()         { return Gdiplus::Color(255, 21, 31, 50); }   // #151F32
-inline Gdiplus::Color BgCardAlt()      { return Gdiplus::Color(255, 28, 41, 66); }   // #1C2942
-inline Gdiplus::Color BgInput()        { return Gdiplus::Color(255, 13, 21, 38); }   // #0D1526
-inline Gdiplus::Color BgTableRowAlt()  { return Gdiplus::Color(255, 18, 27, 45); }   // #121B2D
+// Ultra-Clean White & Navy Blue Fintech Palette (ARGB)
+inline Gdiplus::Color BgCanvas()       { return Gdiplus::Color(255, 244, 247, 251); } // #F4F7FB
+inline Gdiplus::Color BgSidebar()      { return Gdiplus::Color(255, 10, 25, 47); }    // #0A192F (Deep Navy)
+inline Gdiplus::Color BgSidebarCard()  { return Gdiplus::Color(255, 17, 36, 64); }    // #112440
+inline Gdiplus::Color BgSidebarHover() { return Gdiplus::Color(255, 22, 46, 82); }    // #162E52
+inline Gdiplus::Color BgCard()         { return Gdiplus::Color(255, 255, 255, 255); } // #FFFFFF
+inline Gdiplus::Color BgCardAlt()      { return Gdiplus::Color(255, 248, 250, 253); } // #F8FAFD
+inline Gdiplus::Color BgInput()        { return Gdiplus::Color(255, 255, 255, 255); } // #FFFFFF
+inline Gdiplus::Color BgTableRowAlt()  { return Gdiplus::Color(255, 248, 250, 252); } // #F8FAFC
 
-inline Gdiplus::Color BorderSubtle()   { return Gdiplus::Color(255, 39, 53, 77); }   // #27354D
-inline Gdiplus::Color BorderActive()   { return Gdiplus::Color(255, 56, 189, 248); } // #38BDF8
+inline Gdiplus::Color BorderSubtle()   { return Gdiplus::Color(255, 226, 232, 240); } // #E2E8F0
+inline Gdiplus::Color BorderInput()    { return Gdiplus::Color(255, 203, 213, 225); } // #CBD5E1
+inline Gdiplus::Color BorderActive()   { return Gdiplus::Color(255, 29, 78, 216); }   // #1D4ED8
+inline Gdiplus::Color CardShadow()     { return Gdiplus::Color(14, 15, 23, 42); }    // Subtle 5% navy shadow
 
-inline Gdiplus::Color AccentEmerald()      { return Gdiplus::Color(255, 16, 185, 129); } // #10B981
-inline Gdiplus::Color AccentEmeraldHover() { return Gdiplus::Color(255, 5, 150, 105); }  // #059669
-inline Gdiplus::Color AccentCyan()         { return Gdiplus::Color(255, 56, 189, 248); } // #38BDF8
-inline Gdiplus::Color AccentCyanHover()    { return Gdiplus::Color(255, 14, 165, 233); } // #0EA5E9
-inline Gdiplus::Color AccentAmber()        { return Gdiplus::Color(255, 245, 158, 11); } // #F59E0B
-inline Gdiplus::Color AccentDanger()       { return Gdiplus::Color(255, 239, 68, 68); }  // #EF4444
-inline Gdiplus::Color AccentDangerHover()  { return Gdiplus::Color(255, 220, 38, 38); }  // #DC2626
+inline Gdiplus::Color AccentNavy()         { return Gdiplus::Color(255, 15, 41, 74); }   // #0F294A
+inline Gdiplus::Color AccentNavyHover()    { return Gdiplus::Color(255, 22, 58, 102); }  // #163A66
+inline Gdiplus::Color AccentNavyPressed()  { return Gdiplus::Color(255, 9, 27, 51); }    // #091B33
+inline Gdiplus::Color AccentRoyal()        { return Gdiplus::Color(255, 29, 78, 216); }  // #1D4ED8
+inline Gdiplus::Color AccentRoyalHover()   { return Gdiplus::Color(255, 30, 64, 175); }  // #1E40AF
+inline Gdiplus::Color AccentRoyalSoft()    { return Gdiplus::Color(255, 239, 246, 255); }// #EFF6FF
+inline Gdiplus::Color AccentSky()          { return Gdiplus::Color(255, 96, 165, 250); } // #60A5FA
 
-inline Gdiplus::Color TextPrimary()    { return Gdiplus::Color(255, 248, 250, 252); } // #F8FAFC
-inline Gdiplus::Color TextSecondary()  { return Gdiplus::Color(255, 148, 163, 184); } // #94A3B8
-inline Gdiplus::Color TextMuted()      { return Gdiplus::Color(255, 100, 116, 139); } // #64748B
+inline Gdiplus::Color AccentEmerald()      { return Gdiplus::Color(255, 5, 150, 105); }  // #059669
+inline Gdiplus::Color AccentEmeraldHover() { return Gdiplus::Color(255, 4, 120, 87); }   // #047857
+inline Gdiplus::Color AccentAmber()        { return Gdiplus::Color(255, 217, 119, 6); }  // #D97706
+inline Gdiplus::Color AccentDanger()       { return Gdiplus::Color(255, 220, 38, 38); }  // #DC2626
+inline Gdiplus::Color AccentDangerHover()  { return Gdiplus::Color(255, 185, 28, 28); }  // #B91C1C
 
-inline constexpr COLORREF kInputBgRef   = RGB(13, 21, 38);
-inline constexpr COLORREF kInputTextRef = RGB(248, 250, 252);
+inline Gdiplus::Color TextPrimary()    { return Gdiplus::Color(255, 15, 23, 42); }    // #0F172A
+inline Gdiplus::Color TextSecondary()  { return Gdiplus::Color(255, 71, 85, 105); }   // #475569
+inline Gdiplus::Color TextMuted()      { return Gdiplus::Color(255, 148, 163, 184); } // #94A3B8
+inline Gdiplus::Color TextOnDark()     { return Gdiplus::Color(255, 248, 250, 252); } // #F8FAFC
+inline Gdiplus::Color TextOnDarkMuted(){ return Gdiplus::Color(255, 148, 163, 184); } // #94A3B8
+
+inline constexpr COLORREF kInputBgRef   = RGB(255, 255, 255);
+inline constexpr COLORREF kInputTextRef = RGB(15, 23, 42);
 
 inline std::wstring toWide(const std::string& utf8) {
     if (utf8.empty()) {
@@ -110,7 +122,14 @@ inline void drawCard(Gdiplus::Graphics& g,
                      const Gdiplus::RectF& rect,
                      float radius = 12.0f,
                      const Gdiplus::Color& fillColor = BgCard(),
-                     const Gdiplus::Color& borderColor = BorderSubtle()) {
+                     const Gdiplus::Color& borderColor = BorderSubtle(),
+                     bool shadow = false) {
+    if (shadow) {
+        fillRoundedRect(g, {rect.X, rect.Y + 2.0f, rect.Width, rect.Height}, radius,
+                        Gdiplus::Color(10, 15, 23, 42));
+        fillRoundedRect(g, {rect.X, rect.Y + 4.0f, rect.Width, rect.Height}, radius,
+                        Gdiplus::Color(6, 15, 23, 42));
+    }
     fillRoundedRect(g, rect, radius, fillColor);
     drawRoundedRect(g, rect, radius, borderColor, 1.0f);
 }

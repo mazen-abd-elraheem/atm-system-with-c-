@@ -18,9 +18,8 @@ namespace bank::gui {
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"NeoBankATMSimulatorWindow";
-constexpr int kSidebarWidth = 248;
-constexpr int kMinWindowWidth = 1080;
-constexpr int kMinWindowHeight = 680;
+constexpr int kMinWindowWidth = 900;
+constexpr int kMinWindowHeight = 620;
 constexpr UINT_PTR kEditSubclassId = 42;
 
 constexpr int kEditId1 = 1001;
@@ -49,7 +48,7 @@ Gdiplus::Color transactionTypeColor(const std::string& type) {
     if (type == "OVERDRAFT_FEE") {
         return theme::AccentDanger();
     }
-    return theme::AccentCyan();
+    return theme::AccentRoyal();
 }
 
 } // namespace
@@ -79,14 +78,24 @@ bool ATMWindow::create(HINSTANCE instance, int showCommand) {
         return false;
     }
 
-    RECT desiredRect{0, 0, clientWidth_, clientHeight_};
+    HDC screenDc = GetDC(nullptr);
+    const int dpiX = screenDc ? GetDeviceCaps(screenDc, LOGPIXELSX) : 96;
+    if (screenDc) {
+        ReleaseDC(nullptr, screenDc);
+    }
+    dpiScale_ = std::max(1.0f, static_cast<float>(dpiX) / 96.0f);
+
+    const int screenW = GetSystemMetrics(SM_CXSCREEN);
+    const int screenH = GetSystemMetrics(SM_CYSCREEN);
+    const int desiredClientW = std::min(static_cast<int>(1160.0f * dpiScale_), screenW - 60);
+    const int desiredClientH = std::min(static_cast<int>(730.0f * dpiScale_), screenH - 80);
+
+    RECT desiredRect{0, 0, desiredClientW, desiredClientH};
     const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
     AdjustWindowRectEx(&desiredRect, style, FALSE, 0);
 
     const int winW = desiredRect.right - desiredRect.left;
     const int winH = desiredRect.bottom - desiredRect.top;
-    const int screenW = GetSystemMetrics(SM_CXSCREEN);
-    const int screenH = GetSystemMetrics(SM_CYSCREEN);
     const int posX = std::max(0, (screenW - winW) / 2);
     const int posY = std::max(0, (screenH - winH) / 2);
 
@@ -127,18 +136,20 @@ void ATMWindow::enableDarkTitleBar() {
     if (!hwnd_) {
         return;
     }
-    const BOOL darkMode = TRUE;
+    const BOOL darkMode = FALSE;
     DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkMode, sizeof(darkMode));
 }
 
 void ATMWindow::createFontsAndBrushes() {
+    const int inputPx = -static_cast<int>(15.0f * dpiScale_);
+    const int pinPx = -static_cast<int>(17.0f * dpiScale_);
     inputFont_ = CreateFontW(
-        -16, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        inputPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
     pinFont_ = CreateFontW(
-        -18, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        pinPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
 
@@ -251,8 +262,8 @@ LRESULT ATMWindow::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         }
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
-            mmi->ptMinTrackSize.x = kMinWindowWidth;
-            mmi->ptMinTrackSize.y = kMinWindowHeight;
+            mmi->ptMinTrackSize.x = static_cast<LONG>(kMinWindowWidth * dpiScale_);
+            mmi->ptMinTrackSize.y = static_cast<LONG>(kMinWindowHeight * dpiScale_);
             return 0;
         }
         case WM_SIZE: {
@@ -339,12 +350,26 @@ LRESULT ATMWindow::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+        case WM_KEYDOWN: {
+            if (wParam == VK_RETURN) {
+                submitCurrentPage();
+                return 0;
+            }
+            return 0;
+        }
         case WM_MOUSEWHEEL: {
             if (currentPage_ == Page::AuditLog) {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
                 auditScrollOffset_ -= (delta > 0 ? 3 : -3);
-                const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - 14);
+                const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - getAuditVisibleRows());
                 auditScrollOffset_ = std::clamp(auditScrollOffset_, 0, maxScroll);
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            } else if (currentPage_ == Page::AdminUsers) {
+                const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
+                usersScrollOffset_ -= (delta > 0 ? 1 : -1);
+                const int maxScroll = std::max(0, static_cast<int>(atm_.getAccounts().size()) - 7);
+                usersScrollOffset_ = std::clamp(usersScrollOffset_, 0, maxScroll);
+                rebuildInteractiveLayout();
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return 0;
@@ -370,11 +395,35 @@ LRESULT ATMWindow::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void ATMWindow::setToast(ToastLevel level, const std::string& message) {
+    const bool hadToast = (toastLevel_ != ToastLevel::None && !toastMessage_.empty());
     toastLevel_ = level;
     toastMessage_ = message;
+    const bool hasToast = (toastLevel_ != ToastLevel::None && !toastMessage_.empty());
+    if (hadToast != hasToast && hwnd_) {
+        rebuildInteractiveLayout();
+    }
     if (hwnd_) {
         InvalidateRect(hwnd_, nullptr, FALSE);
     }
+}
+
+ATMWindow::LayoutMetrics ATMWindow::getLayoutMetrics() const {
+    LayoutMetrics m;
+    const float lw = logicalWidth();
+    const float lh = logicalHeight();
+    m.sideW = (lw < 1040.0f) ? 216.0f : 244.0f;
+    m.contentX = m.sideW + 24.0f;
+    m.contentW = std::max(420.0f, lw - m.sideW - 48.0f);
+    m.hasToast = (toastLevel_ != ToastLevel::None && !toastMessage_.empty());
+    m.contentY = m.hasToast ? 124.0f : 80.0f;
+    m.contentH = std::max(380.0f, lh - m.contentY - 24.0f);
+    return m;
+}
+
+int ATMWindow::getAuditVisibleRows() const {
+    const LayoutMetrics m = getLayoutMetrics();
+    const float listH = m.contentH - 84.0f;
+    return std::max(1, static_cast<int>((listH - 16.0f) / 26.0f));
 }
 
 void ATMWindow::clearInputs() {
@@ -401,6 +450,14 @@ void ATMWindow::setPage(Page page, bool clearToast) {
         compareReport_.clear();
     }
     rebuildInteractiveLayout();
+    if (page == Page::AdminUsers) {
+        if (adminSelectedAccount_.empty() && !atm_.getAccounts().empty()) {
+            adminSelectedAccount_ = atm_.getAccounts().front()->getAccountNumber();
+        }
+        if (!adminSelectedAccount_.empty()) {
+            selectAdminEditAccount(adminSelectedAccount_);
+        }
+    }
     focusFirstVisibleInput();
     if (hwnd_) {
         InvalidateRect(hwnd_, nullptr, FALSE);
@@ -432,11 +489,11 @@ void ATMWindow::placeInput(InputFieldBox& field, const Gdiplus::RectF& boxRect,
         return;
     }
 
-    const int padX = 12;
-    const int editH = 24;
-    const int editX = static_cast<int>(boxRect.X) + padX;
-    const int editY = static_cast<int>(boxRect.Y + (boxRect.Height - editH) / 2.0f);
-    const int editW = std::max(40, static_cast<int>(boxRect.Width) - padX * 2);
+    const int padX = static_cast<int>(12.0f * dpiScale_);
+    const int editH = static_cast<int>(22.0f * dpiScale_);
+    const int editX = static_cast<int>(boxRect.X * dpiScale_) + padX;
+    const int editY = static_cast<int>((boxRect.Y + boxRect.Height * 0.5f) * dpiScale_ - editH * 0.5f);
+    const int editW = std::max(40, static_cast<int>(boxRect.Width * dpiScale_) - padX * 2);
 
     MoveWindow(field.hwnd, editX, editY, editW, editH, TRUE);
     SendMessageW(field.hwnd, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(placeholder.c_str()));
@@ -544,8 +601,8 @@ void ATMWindow::addButton(const Gdiplus::RectF& rect, const std::wstring& label,
 }
 
 int ATMWindow::hitTestButton(int x, int y) const {
-    const float fx = static_cast<float>(x);
-    const float fy = static_cast<float>(y);
+    const float fx = static_cast<float>(x) / dpiScale_;
+    const float fy = static_cast<float>(y) / dpiScale_;
     for (auto it = buttons_.rbegin(); it != buttons_.rend(); ++it) {
         if (it->enabled && it->rect.Contains(fx, fy)) {
             return it->id;
@@ -570,7 +627,7 @@ void ATMWindow::refreshAuditLines() {
         }
         auditLines_.push_back(line);
     }
-    const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - 14);
+    const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - getAuditVisibleRows());
     auditScrollOffset_ = std::clamp(auditScrollOffset_, 0, maxScroll);
 }
 
@@ -579,22 +636,29 @@ void ATMWindow::rebuildInteractiveLayout() {
     nextButtonId_ = 1;
     hideAllInputs();
 
-    const float sideW = static_cast<float>(kSidebarWidth);
-    const float contentX = sideW + 28.0f;
-    const float contentW = std::max(500.0f, static_cast<float>(clientWidth_) - sideW - 56.0f);
-    const float contentY = 122.0f;
-    const float contentH = std::max(420.0f, static_cast<float>(clientHeight_) - contentY - 24.0f);
+    const LayoutMetrics m = getLayoutMetrics();
+    const float sideW = m.sideW;
+    const float contentX = m.contentX;
+    const float contentW = m.contentW;
+    const float contentY = m.contentY;
+    const float contentH = m.contentH;
 
     // 1. Sidebar Navigation Buttons
-    float navY = activeAccount_ ? 210.0f : 118.0f;
+    float navY = (activeAccount_ || adminAuthenticated_) ? 156.0f : 48.0f;
     const float navX = 18.0f;
     const float navW = sideW - 36.0f;
     const float navH = 42.0f;
     const float navGap = 8.0f;
 
-    if (!activeAccount_) {
+    if (!activeAccount_ && !adminAuthenticated_) {
         addButton({navX, navY, navW, navH}, L"ATM Sign In", ButtonStyle::Nav,
                   [this] { setPage(Page::Login); }, currentPage_ == Page::Login);
+        navY += navH + navGap;
+        addButton({navX, navY, navW, navH}, L"Admin Sign In", ButtonStyle::Nav,
+                  [this] { setPage(Page::AdminLogin); }, currentPage_ == Page::AdminLogin);
+    } else if (adminAuthenticated_) {
+        addButton({navX, navY, navW, navH}, L"Users & Edit", ButtonStyle::Nav,
+                  [this] { setPage(Page::AdminUsers); }, currentPage_ == Page::AdminUsers);
         navY += navH + navGap;
         addButton({navX, navY, navW, navH}, L"Create Account", ButtonStyle::Nav,
                   [this] { setPage(Page::CreateAccount); }, currentPage_ == Page::CreateAccount);
@@ -602,16 +666,20 @@ void ATMWindow::rebuildInteractiveLayout() {
         addButton({navX, navY, navW, navH}, L"Compare Accounts", ButtonStyle::Nav,
                   [this] { setPage(Page::CompareAccounts); }, currentPage_ == Page::CompareAccounts);
         navY += navH + navGap;
-        addButton({navX, navY, navW, navH}, L"Admin Unlock", ButtonStyle::Nav,
+        addButton({navX, navY, navW, navH}, L"Unlock Account", ButtonStyle::Nav,
                   [this] { setPage(Page::AdminUnlock); }, currentPage_ == Page::AdminUnlock);
         navY += navH + navGap;
-        addButton({navX, navY, navW, navH}, L"Audit Log Viewer", ButtonStyle::Nav,
+        addButton({navX, navY, navW, navH}, L"Audit Log", ButtonStyle::Nav,
                   [this] {
                       auditFilter_ = AuditFilter::All;
                       auditScrollOffset_ = 0;
                       setPage(Page::AuditLog);
                   },
                   currentPage_ == Page::AuditLog);
+
+        const float logoutY = logicalHeight() - 66.0f;
+        addButton({navX, logoutY, navW, 44.0f}, L"Sign Out Admin", ButtonStyle::Danger,
+                  [this] { handleAdminLogout(); });
     } else {
         addButton({navX, navY, navW, navH}, L"Overview & Details", ButtonStyle::Nav,
                   [this] { setPage(Page::Overview); }, currentPage_ == Page::Overview);
@@ -630,15 +698,8 @@ void ATMWindow::rebuildInteractiveLayout() {
         navY += navH + navGap;
         addButton({navX, navY, navW, navH}, L"Savings Interest", ButtonStyle::Nav,
                   [this] { setPage(Page::SavingsInterest); }, currentPage_ == Page::SavingsInterest);
-        navY += navH + navGap;
-        addButton({navX, navY, navW, navH}, L"Audit Log", ButtonStyle::Nav,
-                  [this] {
-                      auditScrollOffset_ = 0;
-                      setPage(Page::AuditLog);
-                  },
-                  currentPage_ == Page::AuditLog);
 
-        const float logoutY = static_cast<float>(clientHeight_) - 66.0f;
+        const float logoutY = logicalHeight() - 66.0f;
         addButton({navX, logoutY, navW, 44.0f}, L"Sign Out / Switch", ButtonStyle::Danger,
                   [this] { handleLogout(); });
     }
@@ -652,26 +713,26 @@ void ATMWindow::rebuildInteractiveLayout() {
             const float rightW = contentW - leftW - gap;
 
             // Left Card: Credentials + Sign In + Quick Demo Chips
-            placeInput(input1_, {contentX + 24.0f, contentY + 96.0f, leftW - 48.0f, 44.0f},
+            placeInput(input1_, {contentX + 24.0f, contentY + 90.0f, leftW - 48.0f, 42.0f},
                        L"Account Number", L"e.g. 1001 or 2001");
-            placeInput(pinInput_, {contentX + 24.0f, contentY + 178.0f, leftW - 48.0f, 44.0f},
+            placeInput(pinInput_, {contentX + 24.0f, contentY + 166.0f, leftW - 48.0f, 42.0f},
                        L"4-Digit Security PIN", L"Enter 4-digit PIN");
 
-            addButton({contentX + 24.0f, contentY + 242.0f, leftW - 48.0f, 46.0f},
+            addButton({contentX + 24.0f, contentY + 226.0f, leftW - 48.0f, 44.0f},
                       L"Sign In to ATM", ButtonStyle::Primary,
                       [this] { handleLoginSubmit(); });
 
             // Clickable demo account chips inside the bottom card on left
-            float chipY = contentY + 356.0f;
+            float chipY = contentY + 332.0f;
             const auto& accounts = atm_.getAccounts();
-            const std::size_t maxDemo = std::min<std::size_t>(accounts.size(), 3);
+            const std::size_t maxDemo = std::min<std::size_t>(accounts.size(), 5);
             for (std::size_t i = 0; i < maxDemo; ++i) {
                 const auto& acc = *accounts[i];
                 const std::string accNum = acc.getAccountNumber();
                 const std::string label = "#" + accNum + "  " + acc.getAccountType() +
                                           "  (" + acc.getAccountHolderName() + ")  |  PIN: " + acc.getPin() +
                                           (acc.isLocked() ? "  [LOCKED]" : "");
-                addButton({contentX + 24.0f, chipY, leftW - 48.0f, 38.0f},
+                addButton({contentX + 24.0f, chipY, leftW - 48.0f, 30.0f},
                           theme::toWide(label), ButtonStyle::Chip,
                           [this, accNum] {
                               setEditText(input1_.hwnd, accNum);
@@ -680,16 +741,16 @@ void ATMWindow::rebuildInteractiveLayout() {
                               setToast(ToastLevel::Info,
                                        "Account #" + accNum + " selected. Enter PIN via keyboard or keypad.");
                           });
-                chipY += 46.0f;
+                chipY += 35.0f;
             }
 
             // Right Card: Interactive Numeric PIN Keypad
-            const float padInnerX = rightX + 28.0f;
-            const float padInnerW = rightW - 56.0f;
-            const float keyGap = 12.0f;
+            const float padInnerX = rightX + 24.0f;
+            const float padInnerW = rightW - 48.0f;
+            const float keyGap = 10.0f;
             const float keyW = (padInnerW - keyGap * 2.0f) / 3.0f;
-            const float keyH = 62.0f;
-            const float padStartY = contentY + 150.0f;
+            const float keyH = std::clamp((contentH - 186.0f) / 4.2f, 46.0f, 60.0f);
+            const float padStartY = contentY + 148.0f;
 
             const char digits[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
             for (int i = 0; i < 9; ++i) {
@@ -712,15 +773,131 @@ void ATMWindow::rebuildInteractiveLayout() {
             break;
         }
 
+        case Page::AdminLogin: {
+            const float gap = 22.0f;
+            const float leftW = std::min(430.0f, contentW * 0.52f);
+            const float rightX = contentX + leftW + gap;
+            const float rightW = contentW - leftW - gap;
+
+            placeInput(pinInput_, {contentX + 24.0f, contentY + 112.0f, leftW - 48.0f, 44.0f},
+                       L"Administrator Master PIN (Default: 9999)", L"Enter 4-digit Admin PIN");
+
+            addButton({contentX + 24.0f, contentY + 178.0f, leftW - 48.0f, 46.0f},
+                      L"Sign In as Administrator", ButtonStyle::Primary,
+                      [this] { handleAdminLoginSubmit(); });
+
+            // Right Card: Interactive PIN Keypad
+            const float padInnerX = rightX + 24.0f;
+            const float padInnerW = rightW - 48.0f;
+            const float keyGap = 10.0f;
+            const float keyW = (padInnerW - keyGap * 2.0f) / 3.0f;
+            const float keyH = std::clamp((contentH - 186.0f) / 4.2f, 46.0f, 60.0f);
+            const float padStartY = contentY + 148.0f;
+
+            const char digits[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+            for (int i = 0; i < 9; ++i) {
+                const int row = i / 3;
+                const int col = i % 3;
+                const float bx = padInnerX + col * (keyW + keyGap);
+                const float by = padStartY + row * (keyH + keyGap);
+                const char d = digits[i];
+                addButton({bx, by, keyW, keyH}, std::wstring(1, static_cast<wchar_t>(d)),
+                          ButtonStyle::Keypad, [this, d] { appendPinDigit(d); });
+            }
+
+            const float row3Y = padStartY + 3.0f * (keyH + keyGap);
+            addButton({padInnerX, row3Y, keyW, keyH}, L"CLR", ButtonStyle::Secondary,
+                      [this] { clearPinDigits(); });
+            addButton({padInnerX + (keyW + keyGap), row3Y, keyW, keyH}, L"0", ButtonStyle::Keypad,
+                      [this] { appendPinDigit('0'); });
+            addButton({padInnerX + 2.0f * (keyW + keyGap), row3Y, keyW, keyH}, L"DEL", ButtonStyle::Secondary,
+                      [this] { backspacePinDigit(); });
+            break;
+        }
+
+        case Page::AdminUsers: {
+            const float gap = 20.0f;
+            const float leftW = std::max(340.0f, contentW * 0.56f);
+            const float rightX = contentX + leftW + gap;
+            const float rightW = contentW - leftW - gap;
+
+            // Scroll buttons if > 7 accounts
+            const auto& accounts = atm_.getAccounts();
+            if (accounts.size() > 7) {
+                addButton({contentX + leftW - 132.0f, contentY + 14.0f, 52.0f, 28.0f}, L"Up",
+                          ButtonStyle::Secondary, [this] {
+                              usersScrollOffset_ = std::max(0, usersScrollOffset_ - 1);
+                              rebuildInteractiveLayout();
+                              InvalidateRect(hwnd_, nullptr, FALSE);
+                          });
+                addButton({contentX + leftW - 72.0f, contentY + 14.0f, 52.0f, 28.0f}, L"Down",
+                          ButtonStyle::Secondary, [this, &accounts] {
+                              const int maxScroll = std::max(0, static_cast<int>(accounts.size()) - 7);
+                              usersScrollOffset_ = std::min(maxScroll, usersScrollOffset_ + 1);
+                              rebuildInteractiveLayout();
+                              InvalidateRect(hwnd_, nullptr, FALSE);
+                          });
+            }
+
+            float rowY = contentY + 60.0f;
+            const int visibleCount = 7;
+            for (int i = 0; i < visibleCount; ++i) {
+                const std::size_t idx = static_cast<std::size_t>(usersScrollOffset_ + i);
+                if (idx >= accounts.size()) {
+                    break;
+                }
+                const auto& acc = *accounts[idx];
+                const std::string accNum = acc.getAccountNumber();
+                const bool selected = (accNum == adminSelectedAccount_);
+                const std::string rowLabel = "#" + accNum + "  " + acc.getAccountType() +
+                                             "  |  " + acc.getAccountHolderName() +
+                                             "  |  " + bank::utils::formatCurrency(acc.getBalance()) +
+                                             (acc.isLocked() ? "  [LOCKED]" : "");
+                addButton({contentX + 18.0f, rowY, leftW - 36.0f, 44.0f},
+                          theme::toWide(rowLabel),
+                          selected ? ButtonStyle::Royal : ButtonStyle::Chip,
+                          [this, accNum] {
+                              selectAdminEditAccount(accNum);
+                              rebuildInteractiveLayout();
+                              InvalidateRect(hwnd_, nullptr, FALSE);
+                          },
+                          selected);
+                rowY += 52.0f;
+            }
+
+            // Right Card: Edit Selected Account
+            const float editX = rightX + 20.0f;
+            const float editW = rightW - 40.0f;
+            placeInput(input1_, {editX, contentY + 114.0f, editW, 42.0f},
+                       L"Account Holder Name", L"Full name");
+            placeInput(input2_, {editX, contentY + 190.0f, editW, 42.0f},
+                       L"4-Digit PIN", L"4 digits");
+            placeInput(input3_, {editX, contentY + 266.0f, editW, 42.0f},
+                       L"Balance (EGP)", L"e.g. 5000.00");
+
+            addButton({editX, contentY + 328.0f, editW, 44.0f},
+                      L"Save Account Changes", ButtonStyle::Primary,
+                      [this] { handleAdminSaveEditSubmit(); });
+
+            const bank::Account* selAcc = atm_.findAccount(adminSelectedAccount_);
+            const bool isLocked = selAcc ? selAcc->isLocked() : false;
+            addButton({editX, contentY + 382.0f, editW, 42.0f},
+                      isLocked ? L"Unlock Account" : L"Lock Account",
+                      isLocked ? ButtonStyle::Royal : ButtonStyle::Danger,
+                      [this] { handleAdminToggleLock(); },
+                      false, selAcc != nullptr);
+            break;
+        }
+
         case Page::CreateAccount: {
             const float cardW = std::min(680.0f, contentW);
             const float fieldW = (cardW - 72.0f) / 2.0f;
             const float col1X = contentX + 24.0f;
             const float col2X = col1X + fieldW + 24.0f;
 
-            addButton({col1X, contentY + 86.0f, fieldW, 46.0f},
-                      L"Savings Account (500 EGP Min / 5% Int)",
-                      createSavingsSelected_ ? ButtonStyle::Cyan : ButtonStyle::Secondary,
+            addButton({col1X, contentY + 86.0f, fieldW, 44.0f},
+                      L"Savings Account",
+                      createSavingsSelected_ ? ButtonStyle::Royal : ButtonStyle::Secondary,
                       [this] {
                           createSavingsSelected_ = true;
                           rebuildInteractiveLayout();
@@ -728,9 +905,9 @@ void ATMWindow::rebuildInteractiveLayout() {
                       },
                       createSavingsSelected_);
 
-            addButton({col2X, contentY + 86.0f, fieldW, 46.0f},
-                      L"Checking Account (1,000 EGP Overdraft)",
-                      !createSavingsSelected_ ? ButtonStyle::Cyan : ButtonStyle::Secondary,
+            addButton({col2X, contentY + 86.0f, fieldW, 44.0f},
+                      L"Checking Account",
+                      !createSavingsSelected_ ? ButtonStyle::Royal : ButtonStyle::Secondary,
                       [this] {
                           createSavingsSelected_ = false;
                           rebuildInteractiveLayout();
@@ -754,7 +931,7 @@ void ATMWindow::rebuildInteractiveLayout() {
         }
 
         case Page::CompareAccounts: {
-            const float fieldW = (contentW - 96.0f) / 2.0f;
+            const float fieldW = (contentW - 72.0f) / 2.0f;
             const float col1X = contentX + 24.0f;
             const float col2X = col1X + fieldW + 24.0f;
 
@@ -763,8 +940,8 @@ void ATMWindow::rebuildInteractiveLayout() {
             placeInput(input2_, {col2X, contentY + 92.0f, fieldW, 44.0f},
                        L"Second Account Number", L"e.g. 2001");
 
-            addButton({col1X, contentY + 158.0f, 240.0f, 44.0f},
-                      L"Compare Accounts (== / <)", ButtonStyle::Primary,
+            addButton({col1X, contentY + 158.0f, std::min(240.0f, fieldW), 44.0f},
+                      L"Compare Accounts", ButtonStyle::Primary,
                       [this] { handleCompareSubmit(); });
             break;
         }
@@ -776,16 +953,14 @@ void ATMWindow::rebuildInteractiveLayout() {
 
             placeInput(input1_, {innerX, contentY + 96.0f, innerW, 44.0f},
                        L"Locked Account Number", L"e.g. 1001");
-            placeInput(pinInput_, {innerX, contentY + 180.0f, innerW, 44.0f},
-                       L"Administrator Master PIN (Default: 9999)", L"Enter Admin PIN");
 
-            addButton({innerX, contentY + 248.0f, innerW, 46.0f},
+            addButton({innerX, contentY + 164.0f, innerW, 46.0f},
                       L"Unlock Account", ButtonStyle::Primary,
                       [this] { handleAdminUnlockSubmit(); });
 
             // Locked accounts quick-select chips
             float chipX = innerX;
-            float chipY = contentY + 362.0f;
+            float chipY = contentY + 292.0f;
             for (const auto& accPtr : atm_.getAccounts()) {
                 if (!accPtr->isLocked()) {
                     continue;
@@ -800,7 +975,7 @@ void ATMWindow::rebuildInteractiveLayout() {
                 addButton({chipX, chipY, chipW, 36.0f}, label, ButtonStyle::Chip,
                           [this, accNum] {
                               setEditText(input1_.hwnd, accNum);
-                              SetFocus(pinInput_.hwnd);
+                              SetFocus(input1_.hwnd);
                           });
                 chipX += chipW + 10.0f;
             }
@@ -808,18 +983,29 @@ void ATMWindow::rebuildInteractiveLayout() {
         }
 
         case Page::Overview: {
-            // Quick action bar under hero card
-            const float qaY = contentY + 186.0f;
-            const float qaGap = 14.0f;
-            const float qaW = (contentW - qaGap * 3.0f) / 4.0f;
-            addButton({contentX, qaY, qaW, 44.0f}, L"+ Deposit", ButtonStyle::Primary,
-                      [this] { setPage(Page::Deposit); });
-            addButton({contentX + (qaW + qaGap), qaY, qaW, 44.0f}, L"- Withdraw", ButtonStyle::Cyan,
-                      [this] { setPage(Page::Withdraw); });
-            addButton({contentX + 2.0f * (qaW + qaGap), qaY, qaW, 44.0f}, L"-> Transfer", ButtonStyle::Secondary,
-                      [this] { setPage(Page::Transfer); });
-            addButton({contentX + 3.0f * (qaW + qaGap), qaY, qaW, 44.0f}, L"Full Statement", ButtonStyle::Secondary,
-                      [this] { setPage(Page::MiniStatement); });
+            const float qaY = contentY + 184.0f;
+            const float qaGap = 12.0f;
+            if (contentW >= 640.0f) {
+                const float qaW = (contentW - qaGap * 3.0f) / 4.0f;
+                addButton({contentX, qaY, qaW, 42.0f}, L"Deposit", ButtonStyle::Primary,
+                          [this] { setPage(Page::Deposit); });
+                addButton({contentX + (qaW + qaGap), qaY, qaW, 42.0f}, L"Withdraw", ButtonStyle::Royal,
+                          [this] { setPage(Page::Withdraw); });
+                addButton({contentX + 2.0f * (qaW + qaGap), qaY, qaW, 42.0f}, L"Transfer", ButtonStyle::Secondary,
+                          [this] { setPage(Page::Transfer); });
+                addButton({contentX + 3.0f * (qaW + qaGap), qaY, qaW, 42.0f}, L"Full Statement", ButtonStyle::Secondary,
+                          [this] { setPage(Page::MiniStatement); });
+            } else {
+                const float qaW = (contentW - qaGap) / 2.0f;
+                addButton({contentX, qaY, qaW, 40.0f}, L"Deposit", ButtonStyle::Primary,
+                          [this] { setPage(Page::Deposit); });
+                addButton({contentX + qaW + qaGap, qaY, qaW, 40.0f}, L"Withdraw", ButtonStyle::Royal,
+                          [this] { setPage(Page::Withdraw); });
+                addButton({contentX, qaY + 50.0f, qaW, 40.0f}, L"Transfer", ButtonStyle::Secondary,
+                          [this] { setPage(Page::Transfer); });
+                addButton({contentX + qaW + qaGap, qaY + 50.0f, qaW, 40.0f}, L"Full Statement", ButtonStyle::Secondary,
+                          [this] { setPage(Page::MiniStatement); });
+            }
             break;
         }
 
@@ -874,7 +1060,7 @@ void ATMWindow::rebuildInteractiveLayout() {
             }
 
             addButton({innerX, contentY + 290.0f, innerW, 48.0f},
-                      L"Confirm Cash Withdrawal", ButtonStyle::Cyan,
+                      L"Confirm Cash Withdrawal", ButtonStyle::Royal,
                       [this] { handleWithdrawSubmit(); });
             break;
         }
@@ -943,7 +1129,7 @@ void ATMWindow::rebuildInteractiveLayout() {
                 const float cardGap = 20.0f;
                 const float halfW = (contentW - cardGap) / 2.0f;
                 addButton({contentX + 24.0f, contentY + 258.0f, halfW - 48.0f, 44.0f},
-                          L"Apply Monthly Interest (1/12 yr)", ButtonStyle::Cyan,
+                          L"Apply Monthly Interest (1/12 yr)", ButtonStyle::Royal,
                           [this] { handleApplyInterest(1.0 / 12.0, "Monthly"); });
                 addButton({contentX + halfW + cardGap + 24.0f, contentY + 258.0f, halfW - 48.0f, 44.0f},
                           L"Apply Annual Interest (1 yr)", ButtonStyle::Primary,
@@ -955,8 +1141,8 @@ void ATMWindow::rebuildInteractiveLayout() {
         case Page::AuditLog: {
             float fx = contentX + 18.0f;
             const float fy = contentY + 16.0f;
-            addButton({fx, fy, 110.0f, 34.0f}, L"All Events",
-                      auditFilter_ == AuditFilter::All ? ButtonStyle::Cyan : ButtonStyle::Secondary,
+            addButton({fx, fy, 102.0f, 34.0f}, L"All Events",
+                      auditFilter_ == AuditFilter::All ? ButtonStyle::Royal : ButtonStyle::Secondary,
                       [this] {
                           auditFilter_ = AuditFilter::All;
                           auditScrollOffset_ = 0;
@@ -965,9 +1151,9 @@ void ATMWindow::rebuildInteractiveLayout() {
                           InvalidateRect(hwnd_, nullptr, FALSE);
                       },
                       auditFilter_ == AuditFilter::All);
-            fx += 120.0f;
+            fx += 110.0f;
 
-            addButton({fx, fy, 116.0f, 34.0f}, L"Failed Only",
+            addButton({fx, fy, 108.0f, 34.0f}, L"Failed Only",
                       auditFilter_ == AuditFilter::FailedOnly ? ButtonStyle::Danger : ButtonStyle::Secondary,
                       [this] {
                           auditFilter_ = AuditFilter::FailedOnly;
@@ -977,11 +1163,11 @@ void ATMWindow::rebuildInteractiveLayout() {
                           InvalidateRect(hwnd_, nullptr, FALSE);
                       },
                       auditFilter_ == AuditFilter::FailedOnly);
-            fx += 126.0f;
+            fx += 116.0f;
 
             if (activeAccount_) {
-                addButton({fx, fy, 146.0f, 34.0f}, L"Current Account",
-                          auditFilter_ == AuditFilter::CurrentAccount ? ButtonStyle::Cyan : ButtonStyle::Secondary,
+                addButton({fx, fy, 136.0f, 34.0f}, L"Current Account",
+                          auditFilter_ == AuditFilter::CurrentAccount ? ButtonStyle::Royal : ButtonStyle::Secondary,
                           [this] {
                               auditFilter_ = AuditFilter::CurrentAccount;
                               auditScrollOffset_ = 0;
@@ -992,18 +1178,18 @@ void ATMWindow::rebuildInteractiveLayout() {
                           auditFilter_ == AuditFilter::CurrentAccount);
             }
 
-            addButton({contentX + contentW - 266.0f, fy, 74.0f, 34.0f}, L"Up", ButtonStyle::Secondary,
+            addButton({contentX + contentW - 246.0f, fy, 68.0f, 34.0f}, L"Up", ButtonStyle::Secondary,
                       [this] {
                           auditScrollOffset_ = std::max(0, auditScrollOffset_ - 5);
                           InvalidateRect(hwnd_, nullptr, FALSE);
                       });
-            addButton({contentX + contentW - 184.0f, fy, 74.0f, 34.0f}, L"Down", ButtonStyle::Secondary,
+            addButton({contentX + contentW - 170.0f, fy, 68.0f, 34.0f}, L"Down", ButtonStyle::Secondary,
                       [this] {
-                          const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - 14);
+                          const int maxScroll = std::max(0, static_cast<int>(auditLines_.size()) - getAuditVisibleRows());
                           auditScrollOffset_ = std::min(maxScroll, auditScrollOffset_ + 5);
                           InvalidateRect(hwnd_, nullptr, FALSE);
                       });
-            addButton({contentX + contentW - 102.0f, fy, 84.0f, 34.0f}, L"Refresh", ButtonStyle::Primary,
+            addButton({contentX + contentW - 94.0f, fy, 76.0f, 34.0f}, L"Refresh", ButtonStyle::Primary,
                       [this] {
                           refreshAuditLines();
                           InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1017,6 +1203,8 @@ void ATMWindow::rebuildInteractiveLayout() {
 void ATMWindow::submitCurrentPage() {
     switch (currentPage_) {
         case Page::Login:           handleLoginSubmit(); break;
+        case Page::AdminLogin:      handleAdminLoginSubmit(); break;
+        case Page::AdminUsers:      handleAdminSaveEditSubmit(); break;
         case Page::CreateAccount:   handleCreateAccountSubmit(); break;
         case Page::CompareAccounts: handleCompareSubmit(); break;
         case Page::AdminUnlock:     handleAdminUnlockSubmit(); break;
@@ -1052,6 +1240,105 @@ void ATMWindow::handleLoginSubmit() {
         clearPinDigits();
         setToast(ToastLevel::Error, ex.what());
         SetFocus(pinInput_.hwnd);
+    }
+}
+
+void ATMWindow::handleAdminLoginSubmit() {
+    const std::string pin = getEditText(pinInput_.hwnd);
+    if (pin.empty()) {
+        setToast(ToastLevel::Error, "Please enter the Administrator PIN.");
+        SetFocus(pinInput_.hwnd);
+        return;
+    }
+    if (!atm_.verifyAdminPin(pin)) {
+        clearPinDigits();
+        setToast(ToastLevel::Error, "Invalid Administrator PIN.");
+        SetFocus(pinInput_.hwnd);
+        return;
+    }
+    adminAuthenticated_ = true;
+    activeAccount_ = nullptr;
+    adminSelectedAccount_.clear();
+    usersScrollOffset_ = 0;
+    setPage(Page::AdminUsers, false);
+    setToast(ToastLevel::Success, "Signed in as Administrator.");
+}
+
+void ATMWindow::handleAdminLogout() {
+    adminAuthenticated_ = false;
+    adminSelectedAccount_.clear();
+    auditFilter_ = AuditFilter::All;
+    setPage(Page::Login, false);
+    setToast(ToastLevel::Info, "Signed out of Administrator session.");
+}
+
+void ATMWindow::selectAdminEditAccount(const std::string& accNum) {
+    adminSelectedAccount_ = accNum;
+    const bank::Account* acc = atm_.findAccount(accNum);
+    if (!acc) {
+        return;
+    }
+    setEditText(input1_.hwnd, acc->getAccountHolderName());
+    setEditText(input2_.hwnd, acc->getPin());
+    std::ostringstream oss;
+    oss << std::fixed << std::setprecision(2) << acc->getBalance();
+    setEditText(input3_.hwnd, oss.str());
+}
+
+void ATMWindow::handleAdminSaveEditSubmit() {
+    if (adminSelectedAccount_.empty()) {
+        setToast(ToastLevel::Error, "Select an account from the list first.");
+        return;
+    }
+    const bank::Account* existing = atm_.findAccount(adminSelectedAccount_);
+    if (!existing) {
+        setToast(ToastLevel::Error, "Selected account no longer exists.");
+        return;
+    }
+
+    const std::string newHolder = getEditText(input1_.hwnd);
+    const std::string newPin = getEditText(input2_.hwnd);
+    const std::string balStr = getEditText(input3_.hwnd);
+
+    double newBalance = 0.0;
+    try {
+        newBalance = bank::utils::parseDoubleStrict(balStr);
+    } catch (const bank::BankException& ex) {
+        setToast(ToastLevel::Error, ex.what());
+        return;
+    }
+
+    try {
+        atm_.adminUpdateAccount(adminSelectedAccount_, newHolder, newPin, newBalance, existing->isLocked());
+        rebuildInteractiveLayout();
+        selectAdminEditAccount(adminSelectedAccount_);
+        setToast(ToastLevel::Success, "Updated account #" + adminSelectedAccount_ + " successfully.");
+    } catch (const bank::BankException& ex) {
+        setToast(ToastLevel::Error, ex.what());
+    }
+}
+
+void ATMWindow::handleAdminToggleLock() {
+    if (adminSelectedAccount_.empty()) {
+        return;
+    }
+    const bank::Account* existing = atm_.findAccount(adminSelectedAccount_);
+    if (!existing) {
+        return;
+    }
+    const bool nextLocked = !existing->isLocked();
+    try {
+        atm_.adminUpdateAccount(adminSelectedAccount_,
+                                existing->getAccountHolderName(),
+                                existing->getPin(),
+                                existing->getBalance(),
+                                nextLocked);
+        rebuildInteractiveLayout();
+        selectAdminEditAccount(adminSelectedAccount_);
+        setToast(nextLocked ? ToastLevel::Warning : ToastLevel::Success,
+                 "Account #" + adminSelectedAccount_ + (nextLocked ? " locked." : " unlocked."));
+    } catch (const bank::BankException& ex) {
+        setToast(ToastLevel::Error, ex.what());
     }
 }
 
@@ -1103,15 +1390,13 @@ void ATMWindow::handleCompareSubmit() {
 
 void ATMWindow::handleAdminUnlockSubmit() {
     const std::string accNum = getEditText(input1_.hwnd);
-    const std::string adminPin = getEditText(pinInput_.hwnd);
 
     try {
-        atm_.unlockAccount(accNum, adminPin);
+        atm_.unlockAccount(accNum, atm_.getAdminPin());
         clearInputs();
         rebuildInteractiveLayout();
         setToast(ToastLevel::Success, "Account #" + accNum + " has been unlocked and reset.");
     } catch (const bank::BankException& ex) {
-        setEditText(pinInput_.hwnd, "");
         setToast(ToastLevel::Error, ex.what());
     }
 }
@@ -1263,20 +1548,19 @@ void ATMWindow::paint(HDC hdc) {
         Gdiplus::Graphics g(memDc);
         g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+        g.ScaleTransform(dpiScale_, dpiScale_);
+
+        const float lw = logicalWidth();
+        const float lh = logicalHeight();
 
         // Background canvas
         Gdiplus::SolidBrush bgBrush(theme::BgCanvas());
-        g.FillRectangle(&bgBrush, 0, 0, w, h);
+        g.FillRectangle(&bgBrush, 0.0f, 0.0f, lw, lh);
 
-        const float sideW = static_cast<float>(kSidebarWidth);
-        const float contentX = sideW + 28.0f;
-        const float contentW = std::max(500.0f, static_cast<float>(w) - sideW - 56.0f);
-        const float contentY = 122.0f;
-        const float contentH = std::max(420.0f, static_cast<float>(h) - contentY - 24.0f);
-
-        drawSidebar(g, sideW, static_cast<float>(h));
-        drawHeaderAndToast(g, contentX, contentW);
-        drawPageContent(g, contentX, contentY, contentW, contentH);
+        const LayoutMetrics m = getLayoutMetrics();
+        drawSidebar(g, m.sideW, lh);
+        drawHeaderAndToast(g, m.contentX, m.contentW);
+        drawPageContent(g, m.contentX, m.contentY, m.contentW, m.contentH);
         drawInputBoxes(g);
         drawButtons(g);
     }
@@ -1291,136 +1575,140 @@ void ATMWindow::drawSidebar(Gdiplus::Graphics& g, float width, float height) {
     Gdiplus::SolidBrush sideBrush(theme::BgSidebar());
     g.FillRectangle(&sideBrush, 0.0f, 0.0f, width, height);
 
-    Gdiplus::Pen divPen(theme::BorderSubtle(), 1.0f);
+    Gdiplus::Pen divPen(Gdiplus::Color(255, 22, 42, 74), 1.0f);
     g.DrawLine(&divPen, width - 1.0f, 0.0f, width - 1.0f, height);
 
-    // Brand Badge
-    theme::fillRoundedRect(g, {18.0f, 20.0f, 40.0f, 40.0f}, 10.0f, theme::AccentEmerald());
-    theme::drawText(g, L"EGP", {18.0f, 20.0f, 40.0f, 40.0f}, 13.0f,
-                    theme::BgCanvas(), true, Gdiplus::StringAlignmentCenter, Gdiplus::StringAlignmentCenter);
-
-    theme::drawText(g, L"NEO BANK", {68.0f, 20.0f, width - 80.0f, 22.0f},
-                    16.0f, theme::TextPrimary(), true);
-    theme::drawText(g, L"ATM Simulator C++17", {68.0f, 42.0f, width - 80.0f, 18.0f},
-                    11.5f, theme::TextSecondary(), false);
-
     if (activeAccount_) {
-        const Gdiplus::RectF profileRect(18.0f, 78.0f, width - 36.0f, 114.0f);
-        theme::drawCard(g, profileRect, 12.0f, theme::BgCard(), theme::BorderSubtle());
+        const Gdiplus::RectF profileRect(18.0f, 20.0f, width - 36.0f, 114.0f);
+        theme::drawCard(g, profileRect, 12.0f, theme::BgSidebarCard(), Gdiplus::Color(255, 30, 58, 95));
 
         const bool isSavings = (activeAccount_->getAccountType() == "Savings");
-        const Gdiplus::Color badgeColor = isSavings ? theme::AccentEmerald() : theme::AccentCyan();
-        theme::fillRoundedRect(g, {30.0f, 90.0f, 82.0f, 22.0f}, 6.0f,
-                               Gdiplus::Color(45, badgeColor.GetR(), badgeColor.GetG(), badgeColor.GetB()));
+        const Gdiplus::Color badgeColor = isSavings ? theme::AccentSky() : Gdiplus::Color(255, 52, 211, 153);
+        theme::fillRoundedRect(g, {30.0f, 32.0f, 78.0f, 22.0f}, 6.0f,
+                               Gdiplus::Color(35, badgeColor.GetR(), badgeColor.GetG(), badgeColor.GetB()));
         theme::drawText(g, theme::toWide(activeAccount_->getAccountType()),
-                        {30.0f, 90.0f, 82.0f, 22.0f}, 11.0f, badgeColor, true,
+                        {30.0f, 32.0f, 78.0f, 22.0f}, 11.0f, badgeColor, true,
                         Gdiplus::StringAlignmentCenter);
 
         theme::drawText(g, theme::toWide("#" + activeAccount_->getAccountNumber()),
-                        {118.0f, 90.0f, width - 144.0f, 22.0f}, 12.0f, theme::TextSecondary(), true,
-                        Gdiplus::StringAlignmentFar);
+                        {114.0f, 32.0f, width - 140.0f, 22.0f}, 12.0f, theme::TextOnDarkMuted(), true,
+                        Gdiplus::StringAlignmentFar, Gdiplus::StringAlignmentCenter, L"Consolas");
 
         theme::drawText(g, theme::toWide(activeAccount_->getAccountHolderName()),
-                        {30.0f, 120.0f, width - 60.0f, 24.0f}, 14.5f, theme::TextPrimary(), true);
+                        {30.0f, 62.0f, width - 60.0f, 24.0f}, 14.5f, theme::TextOnDark(), true);
 
         const Gdiplus::Color balColor = activeAccount_->getBalance() < 0.0
-            ? theme::AccentDanger()
-            : theme::AccentEmerald();
+            ? Gdiplus::Color(255, 248, 113, 113)
+            : theme::TextOnDark();
         theme::drawText(g, theme::toWide(bank::utils::formatCurrency(activeAccount_->getBalance())),
-                        {30.0f, 148.0f, width - 60.0f, 28.0f}, 16.5f, balColor, true);
-    } else {
-        theme::drawText(g, L"PRE-LOGIN MENU", {22.0f, 86.0f, width - 44.0f, 20.0f},
-                        11.0f, theme::TextMuted(), true);
+                        {30.0f, 90.0f, width - 60.0f, 28.0f}, 16.0f, balColor, true,
+                        Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
+    } else if (adminAuthenticated_) {
+        const Gdiplus::RectF profileRect(18.0f, 20.0f, width - 36.0f, 114.0f);
+        theme::drawCard(g, profileRect, 12.0f, theme::BgSidebarCard(), Gdiplus::Color(255, 30, 58, 95));
 
-        const Gdiplus::RectF infoRect(18.0f, height - 118.0f, width - 36.0f, 96.0f);
-        theme::drawCard(g, infoRect, 10.0f, theme::BgCard(), theme::BorderSubtle());
-        theme::drawText(g, L"Shared Data Engine", {30.0f, height - 108.0f, width - 60.0f, 20.0f},
-                        12.0f, theme::AccentCyan(), true);
-        theme::drawText(g, L"Synced live with accounts.txt,\ntransactions.txt & audit.txt.",
-                        {30.0f, height - 84.0f, width - 60.0f, 48.0f},
-                        11.5f, theme::TextSecondary(), false,
-                        Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear);
+        theme::fillRoundedRect(g, {30.0f, 32.0f, 68.0f, 22.0f}, 6.0f,
+                               Gdiplus::Color(40, 96, 165, 250));
+        theme::drawText(g, L"ADMIN",
+                        {30.0f, 32.0f, 68.0f, 22.0f}, 11.0f, theme::AccentSky(), true,
+                        Gdiplus::StringAlignmentCenter);
+
+        theme::drawText(g, L"Administrator",
+                        {30.0f, 64.0f, width - 60.0f, 24.0f}, 15.0f, theme::TextOnDark(), true);
+        theme::drawText(g, L"Full System Access",
+                        {30.0f, 90.0f, width - 60.0f, 22.0f}, 12.0f, theme::TextOnDarkMuted(), false);
+    } else {
+        theme::drawText(g, L"MENU", {22.0f, 22.0f, width - 44.0f, 18.0f},
+                        10.5f, theme::TextOnDarkMuted(), true);
     }
 }
 
 void ATMWindow::drawHeaderAndToast(Gdiplus::Graphics& g, float contentX, float contentW) {
     std::wstring title = L"ATM Terminal";
-    std::wstring subtitle = L"Secure PIN authentication & real-time audit logging";
+    std::wstring subtitle = L"PIN authentication and audit logging";
 
     switch (currentPage_) {
         case Page::Login:
-            title = L"Welcome to Neo Bank ATM";
-            subtitle = L"Authenticate with your Account Number and 4-digit PIN (locks after 3 wrong tries)";
+            title = L"Sign in to Neo Bank ATM";
+            subtitle = L"Enter your account number and 4-digit PIN. Accounts lock after 3 failed attempts.";
+            break;
+        case Page::AdminLogin:
+            title = L"Administrator sign in";
+            subtitle = L"Enter the Administrator PIN to manage users, accounts, unlocks, and audit logs.";
+            break;
+        case Page::AdminUsers:
+            title = L"Users and account management";
+            subtitle = L"View all accounts and select any user to edit their name, PIN, balance, or lock status.";
             break;
         case Page::CreateAccount:
-            title = L"Open New Bank Account";
-            subtitle = L"Create a Savings (500 EGP min, 5% interest) or Checking (1,000 EGP overdraft) account";
+            title = L"Open a new bank account";
+            subtitle = L"Choose Savings (500 EGP minimum, 5% annual interest) or Checking (1,000 EGP overdraft).";
             break;
         case Page::CompareAccounts:
-            title = L"Compare Two Accounts (== / <)";
-            subtitle = L"Demonstrates operator<< formatting, operator== identity, and operator< balance checks";
+            title = L"Compare two accounts";
+            subtitle = L"Check account identity and compare available balances side by side.";
             break;
         case Page::AdminUnlock:
-            title = L"Administrator Account Unlock";
-            subtitle = L"Reset failed PIN attempts and restore locked accounts using the Master Admin PIN";
+            title = L"Administrator account unlock";
+            subtitle = L"Reset failed PIN attempts and restore a locked account with the Admin PIN.";
             break;
         case Page::Overview:
-            title = L"Account Overview & Details";
-            subtitle = L"Polymorphic account summary, live balance, and recent activity";
+            title = L"Account overview";
+            subtitle = L"Current balance, account rules, and recent transactions.";
             break;
         case Page::Deposit:
-            title = L"Deposit Funds";
-            subtitle = L"Instant cash deposit credited to your active account balance";
+            title = L"Deposit funds";
+            subtitle = L"Credit cash directly to your active account balance.";
             break;
         case Page::Withdraw:
-            title = L"Withdraw Funds";
-            subtitle = L"Enforces Savings minimum balance or Checking overdraft rules automatically";
+            title = L"Withdraw funds";
+            subtitle = L"Withdraw cash within your Savings floor or Checking overdraft limit.";
             break;
         case Page::Transfer:
-            title = L"Transfer Between Accounts";
-            subtitle = L"Atomic account-to-account transfer with self-transfer protection (operator==)";
+            title = L"Transfer funds";
+            subtitle = L"Move money to another account with self-transfer protection.";
             break;
         case Page::MiniStatement:
-            title = L"Mini-Statement";
-            subtitle = L"Persisted account ledger (last 10 transactions from transactions.txt)";
+            title = L"Mini-statement";
+            subtitle = L"Last 10 recorded transactions for your account.";
             break;
         case Page::SavingsInterest:
-            title = L"Savings Interest Calculator";
-            subtitle = L"Preview and apply projected monthly or annual compound interest";
+            title = L"Savings interest";
+            subtitle = L"Preview and apply monthly or annual compound interest.";
             break;
         case Page::AuditLog:
-            title = L"Security & Audit Log (audit.txt)";
-            subtitle = L"Timestamped record of every successful and failed ATM operation";
+            title = L"Security audit log";
+            subtitle = L"Timestamped record of every ATM operation.";
             break;
     }
 
-    theme::drawText(g, title, {contentX, 18.0f, contentW, 30.0f}, 22.0f, theme::TextPrimary(), true);
-    theme::drawText(g, subtitle, {contentX, 48.0f, contentW, 20.0f}, 12.5f, theme::TextSecondary(), false);
+    theme::drawText(g, title, {contentX, 16.0f, contentW, 28.0f}, 21.0f, theme::TextPrimary(), true);
+    theme::drawText(g, subtitle, {contentX, 46.0f, contentW, 18.0f}, 12.5f, theme::TextSecondary(), false);
 
     // Toast / Status Banner
     if (toastLevel_ != ToastLevel::None && !toastMessage_.empty()) {
-        Gdiplus::Color accent = theme::AccentCyan();
-        Gdiplus::Color fill(40, 56, 189, 248);
+        Gdiplus::Color accent = theme::AccentRoyal();
+        Gdiplus::Color fill(255, 239, 246, 255);
         std::wstring tag = L"INFO";
 
         if (toastLevel_ == ToastLevel::Success) {
             accent = theme::AccentEmerald();
-            fill = Gdiplus::Color(40, 16, 185, 129);
+            fill = Gdiplus::Color(255, 236, 253, 245);
             tag = L"OK";
         } else if (toastLevel_ == ToastLevel::Warning) {
             accent = theme::AccentAmber();
-            fill = Gdiplus::Color(42, 245, 158, 11);
+            fill = Gdiplus::Color(255, 255, 251, 235);
             tag = L"WARN";
         } else if (toastLevel_ == ToastLevel::Error) {
             accent = theme::AccentDanger();
-            fill = Gdiplus::Color(45, 239, 68, 68);
+            fill = Gdiplus::Color(255, 254, 242, 242);
             tag = L"ERROR";
         }
 
         const Gdiplus::RectF banner(contentX, 74.0f, contentW, 36.0f);
         theme::drawCard(g, banner, 8.0f, fill, accent);
         theme::fillRoundedRect(g, {contentX + 8.0f, 81.0f, 54.0f, 22.0f}, 6.0f, accent);
-        theme::drawText(g, tag, {contentX + 8.0f, 81.0f, 54.0f, 22.0f}, 11.0f, theme::BgCanvas(), true,
+        theme::drawText(g, tag, {contentX + 8.0f, 81.0f, 54.0f, 22.0f}, 10.5f, theme::TextOnDark(), true,
                         Gdiplus::StringAlignmentCenter);
         theme::drawText(g, theme::toWide(toastMessage_),
                         {contentX + 72.0f, 74.0f, contentW - 84.0f, 36.0f},
@@ -1431,6 +1719,8 @@ void ATMWindow::drawHeaderAndToast(Gdiplus::Graphics& g, float contentX, float c
 void ATMWindow::drawPageContent(Gdiplus::Graphics& g, float x, float y, float w, float h) {
     switch (currentPage_) {
         case Page::Login:           drawLoginPage(g, x, y, w, h); break;
+        case Page::AdminLogin:      drawAdminLoginPage(g, x, y, w, h); break;
+        case Page::AdminUsers:      drawAdminUsersPage(g, x, y, w, h); break;
         case Page::CreateAccount:   drawCreateAccountPage(g, x, y, w, h); break;
         case Page::CompareAccounts: drawComparePage(g, x, y, w, h); break;
         case Page::AdminUnlock:     drawAdminUnlockPage(g, x, y, w, h); break;
@@ -1445,92 +1735,169 @@ void ATMWindow::drawPageContent(Gdiplus::Graphics& g, float x, float y, float w,
 }
 
 void ATMWindow::drawLoginPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
-    const float gap = 22.0f;
+    const float gap = 20.0f;
     const float leftW = std::min(430.0f, w * 0.52f);
     const float rightX = x + leftW + gap;
     const float rightW = w - leftW - gap;
 
     // Left Top Card: Sign In Form
-    theme::drawCard(g, {x, y, leftW, 308.0f}, 14.0f);
-    theme::drawText(g, L"Account Sign In", {x + 24.0f, y + 18.0f, leftW - 48.0f, 26.0f},
-                    16.5f, theme::TextPrimary(), true);
-    theme::drawText(g, L"Type directly or use the numeric PIN pad on the right.",
-                    {x + 24.0f, y + 44.0f, leftW - 48.0f, 20.0f}, 12.0f, theme::TextSecondary());
+    theme::drawCard(g, {x, y, leftW, 286.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"Account Sign In", {x + 24.0f, y + 18.0f, leftW - 48.0f, 24.0f},
+                    16.0f, theme::TextPrimary(), true);
+    theme::drawText(g, L"Enter credentials or use the PIN pad.",
+                    {x + 24.0f, y + 42.0f, leftW - 48.0f, 18.0f}, 12.0f, theme::TextSecondary());
 
     // Left Bottom Card: Demo Accounts Helper
-    const float demoY = y + 322.0f;
-    const float demoH = std::max(180.0f, h - 322.0f);
-    theme::drawCard(g, {x, demoY, leftW, demoH}, 14.0f);
-    theme::drawText(g, L"Quick Select Demo Accounts (Click to Fill)",
-                    {x + 24.0f, demoY + 12.0f, leftW - 48.0f, 22.0f}, 13.0f, theme::AccentCyan(), true);
+    const float totalColH = std::max(516.0f, h);
+    const float demoY = y + 300.0f;
+    const float demoH = totalColH - 300.0f;
+    theme::drawCard(g, {x, demoY, leftW, demoH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"Team Demo Accounts (Click to Fill)",
+                    {x + 24.0f, demoY + 10.0f, leftW - 48.0f, 20.0f}, 12.5f, theme::AccentNavy(), true);
 
     // Right Card: Interactive PIN Keypad
-    theme::drawCard(g, {rightX, y, rightW, std::min(502.0f, h)}, 14.0f);
-    theme::drawText(g, L"Interactive PIN Pad", {rightX + 28.0f, y + 20.0f, rightW - 56.0f, 26.0f},
-                    16.5f, theme::TextPrimary(), true);
-    theme::drawText(g, L"Click digits to enter your masked 4-digit PIN",
-                    {rightX + 28.0f, y + 46.0f, rightW - 56.0f, 20.0f}, 12.0f, theme::TextSecondary());
+    theme::drawCard(g, {rightX, y, rightW, totalColH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"PIN Keypad", {rightX + 24.0f, y + 18.0f, rightW - 48.0f, 24.0f},
+                    16.0f, theme::TextPrimary(), true);
+    theme::drawText(g, L"Click digits to enter your 4-digit PIN.",
+                    {rightX + 24.0f, y + 44.0f, rightW - 48.0f, 18.0f}, 12.0f, theme::TextSecondary());
 
     // Visual 4-dot PIN indicator bar
     const std::string pinText = getEditText(pinInput_.hwnd);
-    const float dotBarX = rightX + 28.0f;
-    const float dotBarW = rightW - 56.0f;
-    theme::drawCard(g, {dotBarX, y + 80.0f, dotBarW, 52.0f}, 10.0f, theme::BgInput(), theme::BorderSubtle());
+    const float dotBarX = rightX + 24.0f;
+    const float dotBarW = rightW - 48.0f;
+    theme::drawCard(g, {dotBarX, y + 78.0f, dotBarW, 52.0f}, 10.0f, theme::BgCardAlt(), theme::BorderSubtle());
 
-    const float dotSize = 14.0f;
+    const float dotSize = 13.0f;
     const float dotGap = 24.0f;
     const float totalDotsW = 4.0f * dotSize + 3.0f * dotGap;
     const float startDotX = dotBarX + (dotBarW - totalDotsW) / 2.0f;
-    const float dotY = y + 80.0f + (52.0f - dotSize) / 2.0f;
+    const float dotY = y + 78.0f + (52.0f - dotSize) / 2.0f;
 
     for (int i = 0; i < 4; ++i) {
         const bool filled = static_cast<std::size_t>(i) < pinText.size();
         const Gdiplus::RectF dotRect(startDotX + i * (dotSize + dotGap), dotY, dotSize, dotSize);
         if (filled) {
-            Gdiplus::SolidBrush fillBrush(theme::AccentEmerald());
+            Gdiplus::SolidBrush fillBrush(theme::AccentNavy());
             g.FillEllipse(&fillBrush, dotRect);
         } else {
-            Gdiplus::Pen ringPen(theme::TextMuted(), 2.0f);
+            Gdiplus::Pen ringPen(theme::BorderInput(), 2.0f);
             g.DrawEllipse(&ringPen, dotRect);
         }
     }
 }
 
+void ATMWindow::drawAdminLoginPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
+    const float gap = 22.0f;
+    const float leftW = std::min(430.0f, w * 0.52f);
+    const float rightX = x + leftW + gap;
+    const float rightW = w - leftW - gap;
+    const float totalColH = std::max(468.0f, h);
+
+    // Left Card: Admin PIN Form
+    theme::drawCard(g, {x, y, leftW, totalColH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"Administrator Access", {x + 24.0f, y + 20.0f, leftW - 48.0f, 24.0f},
+                    16.0f, theme::TextPrimary(), true);
+    theme::drawText(g, L"Manage users, create accounts, compare, unlock, and review logs.",
+                    {x + 24.0f, y + 46.0f, leftW - 48.0f, 36.0f}, 12.0f, theme::TextSecondary(),
+                    false, Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear);
+
+    // Right Card: Interactive PIN Keypad
+    theme::drawCard(g, {rightX, y, rightW, totalColH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"PIN Keypad", {rightX + 24.0f, y + 18.0f, rightW - 48.0f, 24.0f},
+                    16.0f, theme::TextPrimary(), true);
+    theme::drawText(g, L"Click digits to enter the 4-digit Admin PIN.",
+                    {rightX + 24.0f, y + 44.0f, rightW - 48.0f, 18.0f}, 12.0f, theme::TextSecondary());
+
+    const std::string pinText = getEditText(pinInput_.hwnd);
+    const float dotBarX = rightX + 24.0f;
+    const float dotBarW = rightW - 48.0f;
+    theme::drawCard(g, {dotBarX, y + 78.0f, dotBarW, 52.0f}, 10.0f, theme::BgCardAlt(), theme::BorderSubtle());
+
+    const float dotSize = 13.0f;
+    const float dotGap = 24.0f;
+    const float totalDotsW = 4.0f * dotSize + 3.0f * dotGap;
+    const float startDotX = dotBarX + (dotBarW - totalDotsW) / 2.0f;
+    const float dotY = y + 78.0f + (52.0f - dotSize) / 2.0f;
+
+    for (int i = 0; i < 4; ++i) {
+        const bool filled = static_cast<std::size_t>(i) < pinText.size();
+        const Gdiplus::RectF dotRect(startDotX + i * (dotSize + dotGap), dotY, dotSize, dotSize);
+        if (filled) {
+            Gdiplus::SolidBrush fillBrush(theme::AccentNavy());
+            g.FillEllipse(&fillBrush, dotRect);
+        } else {
+            Gdiplus::Pen ringPen(theme::BorderInput(), 2.0f);
+            g.DrawEllipse(&ringPen, dotRect);
+        }
+    }
+}
+
+void ATMWindow::drawAdminUsersPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
+    const float gap = 20.0f;
+    const float leftW = std::max(340.0f, w * 0.56f);
+    const float rightX = x + leftW + gap;
+    const float rightW = w - leftW - gap;
+    const float cardH = std::max(444.0f, h);
+
+    // Left Card: All Users List
+    theme::drawCard(g, {x, y, leftW, cardH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    const std::size_t totalUsers = atm_.getAccounts().size();
+    theme::drawText(g, theme::toWide("All Users (" + std::to_string(totalUsers) + ")"),
+                    {x + 20.0f, y + 16.0f, leftW - 170.0f, 24.0f}, 15.5f, theme::TextPrimary(), true);
+
+    // Right Card: Edit Selected Account
+    theme::drawCard(g, {rightX, y, rightW, cardH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    const bank::Account* selAcc = atm_.findAccount(adminSelectedAccount_);
+    if (selAcc) {
+        theme::drawText(g, theme::toWide("Edit Account #" + selAcc->getAccountNumber()),
+                        {rightX + 20.0f, y + 18.0f, rightW - 40.0f, 24.0f}, 15.5f, theme::TextPrimary(), true);
+        const std::string statusStr = selAcc->getAccountType() + "  |  " +
+                                      (selAcc->isLocked() ? "LOCKED" : "ACTIVE");
+        theme::drawText(g, theme::toWide(statusStr),
+                        {rightX + 20.0f, y + 44.0f, rightW - 40.0f, 20.0f}, 12.0f,
+                        selAcc->isLocked() ? theme::AccentDanger() : theme::AccentEmerald(), true);
+    } else {
+        theme::drawText(g, L"Select a User to Edit",
+                        {rightX + 20.0f, y + 18.0f, rightW - 40.0f, 24.0f}, 15.5f, theme::TextPrimary(), true);
+    }
+}
+
 void ATMWindow::drawCreateAccountPage(Gdiplus::Graphics& g, float x, float y, float w, float /*h*/) {
     const float cardW = std::min(680.0f, w);
-    theme::drawCard(g, {x, y, cardW, 444.0f}, 14.0f);
+    theme::drawCard(g, {x, y, cardW, 444.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     theme::drawText(g, L"1. Select Account Type", {x + 24.0f, y + 20.0f, cardW - 48.0f, 24.0f},
                     15.5f, theme::TextPrimary(), true);
-    theme::drawText(g, L"Each derived class enforces distinct polymorphism rules during withdrawals.",
+    theme::drawText(g, L"Each account type applies its own balance and withdrawal policy.",
                     {x + 24.0f, y + 44.0f, cardW - 48.0f, 20.0f}, 12.0f, theme::TextSecondary());
 
     const std::wstring ruleText = createSavingsSelected_
-        ? L"Savings Policy: Minimum balance floor of 500.00 EGP | 5.00% annual interest rate."
-        : L"Checking Policy: Overdraft credit up to 1,000.00 EGP | 35.00 EGP flat overdraft fee.";
+        ? L"Savings Policy: 500.00 EGP minimum balance floor | 5.00% annual interest."
+        : L"Checking Policy: 1,000.00 EGP overdraft credit | 35.00 EGP flat overdraft fee.";
     theme::drawCard(g, {x + 24.0f, y + 144.0f, cardW - 48.0f, 34.0f}, 8.0f,
-                    theme::BgCardAlt(), theme::BorderSubtle());
+                    theme::AccentRoyalSoft(), theme::BorderSubtle());
     theme::drawText(g, ruleText, {x + 36.0f, y + 144.0f, cardW - 72.0f, 34.0f},
-                    12.0f, theme::AccentCyan(), false);
+                    12.0f, theme::AccentNavy(), true);
 }
 
 void ATMWindow::drawComparePage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
-    theme::drawCard(g, {x, y, w, 224.0f}, 14.0f);
+    theme::drawCard(g, {x, y, w, 224.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Select Two Accounts to Compare", {x + 24.0f, y + 18.0f, w - 48.0f, 26.0f},
                     16.0f, theme::TextPrimary(), true);
-    theme::drawText(g, L"Uses overloaded operator== (Account Number match) and operator< / > (Balance comparison).",
+    theme::drawText(g, L"Compares account identity (==) and balance ordering (< and >).",
                     {x + 24.0f, y + 44.0f, w - 48.0f, 20.0f}, 12.0f, theme::TextSecondary());
 
-    const float resY = y + 244.0f;
-    const float resH = std::max(210.0f, h - 244.0f);
-    theme::drawCard(g, {x, resY, w, resH}, 14.0f);
+    const float resY = y + 242.0f;
+    const float resH = std::max(180.0f, h - 242.0f);
+    theme::drawCard(g, {x, resY, w, resH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Comparison Result", {x + 24.0f, resY + 18.0f, w - 48.0f, 24.0f},
-                    15.5f, theme::AccentCyan(), true);
+                    15.5f, theme::AccentNavy(), true);
 
     if (compareReport_.empty()) {
-        theme::drawText(g, L"Enter two account numbers (e.g. 1001 and 2001) and click 'Compare Accounts'.",
+        theme::drawText(g, L"Enter two account numbers (e.g. 1001 and 2001) and click Compare Accounts.",
                         {x + 24.0f, resY + 58.0f, w - 48.0f, 40.0f},
-                        13.0f, theme::TextMuted(), false,
+                        13.0f, theme::TextSecondary(), false,
                         Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear);
     } else {
         std::istringstream iss(compareReport_);
@@ -1540,10 +1907,10 @@ void ATMWindow::drawComparePage(Gdiplus::Graphics& g, float x, float y, float w,
             const bool highlight = (line.find("Identity") != std::string::npos ||
                                     line.find("Balance") != std::string::npos);
             theme::drawCard(g, {x + 24.0f, lineY, w - 48.0f, 34.0f}, 8.0f,
-                            highlight ? theme::BgCardAlt() : theme::BgInput(),
-                            highlight ? theme::AccentEmerald() : theme::BorderSubtle());
+                            highlight ? theme::AccentRoyalSoft() : theme::BgCardAlt(),
+                            highlight ? theme::AccentRoyal() : theme::BorderSubtle());
             theme::drawText(g, theme::toWide(line), {x + 36.0f, lineY, w - 72.0f, 34.0f},
-                            12.5f, highlight ? theme::TextPrimary() : theme::TextSecondary(), highlight);
+                            12.5f, highlight ? theme::AccentNavy() : theme::TextSecondary(), highlight);
             lineY += 42.0f;
         }
     }
@@ -1551,16 +1918,16 @@ void ATMWindow::drawComparePage(Gdiplus::Graphics& g, float x, float y, float w,
 
 void ATMWindow::drawAdminUnlockPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
     const float cardW = std::min(620.0f, w);
-    theme::drawCard(g, {x, y, cardW, 316.0f}, 14.0f);
+    theme::drawCard(g, {x, y, cardW, 236.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Unlock a Locked Account", {x + 24.0f, y + 18.0f, cardW - 48.0f, 26.0f},
                     16.0f, theme::TextPrimary(), true);
-    theme::drawText(g, L"Accounts lock permanently across restarts after 3 wrong PIN attempts.",
+    theme::drawText(g, L"Accounts lock after 3 failed PIN attempts.",
                     {x + 24.0f, y + 44.0f, cardW - 48.0f, 20.0f}, 12.0f, theme::TextSecondary());
 
-    const float listY = y + 332.0f;
-    const float listH = std::max(140.0f, h - 332.0f);
-    theme::drawCard(g, {x, listY, cardW, listH}, 14.0f);
-    theme::drawText(g, L"Currently Locked Accounts", {x + 24.0f, listY + 12.0f, cardW - 48.0f, 22.0f},
+    const float listY = y + 252.0f;
+    const float listH = std::max(140.0f, h - 252.0f);
+    theme::drawCard(g, {x, listY, cardW, listH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"Locked Accounts", {x + 24.0f, listY + 12.0f, cardW - 48.0f, 22.0f},
                     13.5f, theme::AccentAmber(), true);
 
     bool anyLocked = false;
@@ -1571,7 +1938,7 @@ void ATMWindow::drawAdminUnlockPage(Gdiplus::Graphics& g, float x, float y, floa
         }
     }
     if (!anyLocked) {
-        theme::drawText(g, L"No accounts are currently locked. All accounts are Active.",
+        theme::drawText(g, L"All accounts are currently active.",
                         {x + 24.0f, listY + 46.0f, cardW - 48.0f, 26.0f}, 13.0f, theme::AccentEmerald());
     }
 }
@@ -1583,82 +1950,84 @@ void ATMWindow::drawOverviewPage(Gdiplus::Graphics& g, float x, float y, float w
 
     // 1. Hero Balance Card
     const Gdiplus::RectF heroRect(x, y, w, 168.0f);
-    theme::drawCard(g, heroRect, 14.0f, theme::BgCardAlt(), theme::BorderSubtle());
+    theme::drawCard(g, heroRect, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     const bool isSavings = (activeAccount_->getAccountType() == "Savings");
-    const Gdiplus::Color typeAccent = isSavings ? theme::AccentEmerald() : theme::AccentCyan();
+    const Gdiplus::Color typeAccent = isSavings ? theme::AccentRoyal() : theme::AccentEmerald();
 
-    theme::drawText(g, L"CURRENT AVAILABLE BALANCE", {x + 26.0f, y + 20.0f, 300.0f, 20.0f},
-                    11.5f, theme::TextSecondary(), true);
+    theme::drawText(g, L"AVAILABLE BALANCE", {x + 24.0f, y + 20.0f, 300.0f, 20.0f},
+                    11.0f, theme::TextSecondary(), true);
 
     const Gdiplus::Color balanceColor = activeAccount_->getBalance() < 0.0
         ? theme::AccentDanger()
-        : theme::TextPrimary();
+        : theme::AccentNavy();
     theme::drawText(g, theme::toWide(bank::utils::formatCurrency(activeAccount_->getBalance())),
-                    {x + 24.0f, y + 42.0f, w - 220.0f, 52.0f}, 36.0f, balanceColor, true);
-
-    // Status pill on top right
-    theme::fillRoundedRect(g, {x + w - 134.0f, y + 22.0f, 108.0f, 28.0f}, 14.0f,
-                           Gdiplus::Color(40, typeAccent.GetR(), typeAccent.GetG(), typeAccent.GetB()));
-    theme::drawText(g, theme::toWide(activeAccount_->getAccountType() + " • Active"),
-                    {x + w - 134.0f, y + 22.0f, 108.0f, 28.0f}, 11.5f, typeAccent, true,
-                    Gdiplus::StringAlignmentCenter);
-
-    // Polymorphic operator<< summary strip
-    const std::string summary = formatAccountSummary(*activeAccount_);
-    theme::drawCard(g, {x + 24.0f, y + 110.0f, w - 48.0f, 38.0f}, 8.0f,
-                    theme::BgInput(), theme::BorderSubtle());
-    theme::drawText(g, theme::toWide("operator<<  " + summary),
-                    {x + 36.0f, y + 110.0f, w - 72.0f, 38.0f}, 12.0f, theme::AccentCyan(), false,
+                    {x + 24.0f, y + 42.0f, w - 180.0f, 52.0f}, 34.0f, balanceColor, true,
                     Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
-    // 2. Bottom Grid: Left = Polymorphic Account Specs | Right = Recent Activity
-    const float gridY = y + 248.0f;
-    const float gridH = std::max(210.0f, h - 248.0f);
-    const float leftW = std::min(310.0f, w * 0.36f);
+    // Status pill on top right
+    theme::fillRoundedRect(g, {x + w - 140.0f, y + 20.0f, 116.0f, 28.0f}, 14.0f,
+                           Gdiplus::Color(24, typeAccent.GetR(), typeAccent.GetG(), typeAccent.GetB()));
+    theme::drawText(g, theme::toWide(activeAccount_->getAccountType() + " | Active"),
+                    {x + w - 140.0f, y + 20.0f, 116.0f, 28.0f}, 11.0f, typeAccent, true,
+                    Gdiplus::StringAlignmentCenter);
+
+    // Account summary strip
+    const std::string summary = formatAccountSummary(*activeAccount_);
+    theme::drawCard(g, {x + 24.0f, y + 110.0f, w - 48.0f, 38.0f}, 8.0f,
+                    theme::BgCardAlt(), theme::BorderSubtle());
+    theme::drawText(g, theme::toWide(summary),
+                    {x + 36.0f, y + 110.0f, w - 72.0f, 38.0f}, 12.0f, theme::TextSecondary(), false,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
+
+    // 2. Bottom Grid: Left = Account Rules | Right = Recent Activity
+    const float gridY = (w >= 640.0f) ? (y + 242.0f) : (y + 288.0f);
+    const float gridH = std::max(180.0f, h - (gridY - y));
+    const float leftW = std::min(300.0f, w * 0.36f);
     const float rightX = x + leftW + 18.0f;
     const float rightW = w - leftW - 18.0f;
 
-    theme::drawCard(g, {x, gridY, leftW, gridH}, 14.0f);
-    theme::drawText(g, L"Account Rules & Details", {x + 20.0f, gridY + 16.0f, leftW - 40.0f, 24.0f},
+    theme::drawCard(g, {x, gridY, leftW, gridH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+    theme::drawText(g, L"Account Details", {x + 20.0f, gridY + 16.0f, leftW - 40.0f, 24.0f},
                     14.5f, theme::TextPrimary(), true);
 
     auto drawSpecRow = [&](float rowY, const std::wstring& k, const std::wstring& v,
-                           const Gdiplus::Color& vColor = theme::TextPrimary()) {
-        theme::drawText(g, k, {x + 20.0f, rowY, leftW * 0.50f, 22.0f}, 12.0f, theme::TextSecondary());
-        theme::drawText(g, v, {x + leftW * 0.48f, rowY, leftW * 0.52f - 20.0f, 22.0f},
-                        12.5f, vColor, true, Gdiplus::StringAlignmentFar);
+                           const Gdiplus::Color& vColor = theme::TextPrimary(), bool mono = false) {
+        theme::drawText(g, k, {x + 20.0f, rowY, leftW * 0.48f, 22.0f}, 12.0f, theme::TextSecondary());
+        theme::drawText(g, v, {x + leftW * 0.46f, rowY, leftW * 0.54f - 20.0f, 22.0f},
+                        12.0f, vColor, true, Gdiplus::StringAlignmentFar, Gdiplus::StringAlignmentCenter,
+                        mono ? L"Consolas" : L"Segoe UI");
     };
 
     float sy = gridY + 52.0f;
-    drawSpecRow(sy, L"Account #", theme::toWide(activeAccount_->getAccountNumber()));
+    drawSpecRow(sy, L"Account #", theme::toWide(activeAccount_->getAccountNumber()), theme::AccentNavy(), true);
     sy += 30.0f;
     drawSpecRow(sy, L"Holder", theme::toWide(activeAccount_->getAccountHolderName()));
     sy += 30.0f;
 
     if (auto* sav = dynamic_cast<bank::SavingsAccount*>(activeAccount_)) {
         drawSpecRow(sy, L"Min Balance", theme::toWide(bank::utils::formatCurrency(sav->getMinimumBalance())),
-                    theme::AccentAmber());
+                    theme::AccentAmber(), true);
         sy += 30.0f;
         drawSpecRow(sy, L"Withdrawable", theme::toWide(bank::utils::formatCurrency(sav->getAvailableForWithdrawal())),
-                    theme::AccentEmerald());
+                    theme::AccentEmerald(), true);
         sy += 30.0f;
         std::ostringstream rateOss;
         rateOss << std::fixed << std::setprecision(2) << (sav->getAnnualInterestRate() * 100.0) << "% / yr";
-        drawSpecRow(sy, L"Interest Rate", theme::toWide(rateOss.str()), theme::AccentCyan());
+        drawSpecRow(sy, L"Interest Rate", theme::toWide(rateOss.str()), theme::AccentRoyal(), true);
     } else if (auto* chk = dynamic_cast<bank::CheckingAccount*>(activeAccount_)) {
         drawSpecRow(sy, L"Overdraft Limit", theme::toWide(bank::utils::formatCurrency(chk->getOverdraftLimit())),
-                    theme::AccentCyan());
+                    theme::AccentRoyal(), true);
         sy += 30.0f;
         drawSpecRow(sy, L"Overdraft Fee", theme::toWide(bank::utils::formatCurrency(chk->getOverdraftFee())),
-                    theme::AccentAmber());
+                    theme::AccentAmber(), true);
         sy += 30.0f;
         drawSpecRow(sy, L"Available Funds", theme::toWide(bank::utils::formatCurrency(chk->getAvailableFunds())),
-                    theme::AccentEmerald());
+                    theme::AccentEmerald(), true);
     }
 
     // Right: Recent Mini-Statement preview
-    theme::drawCard(g, {rightX, gridY, rightW, gridH}, 14.0f);
+    theme::drawCard(g, {rightX, gridY, rightW, gridH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Recent Transactions", {rightX + 20.0f, gridY + 16.0f, rightW - 40.0f, 24.0f},
                     14.5f, theme::TextPrimary(), true);
 
@@ -1671,17 +2040,18 @@ void ATMWindow::drawDepositPage(Gdiplus::Graphics& g, float x, float y, float w,
         return;
     }
     const float cardW = std::min(660.0f, w);
-    theme::drawCard(g, {x, y, cardW, 348.0f}, 14.0f);
+    theme::drawCard(g, {x, y, cardW, 348.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     theme::drawCard(g, {x + 24.0f, y + 22.0f, cardW - 48.0f, 70.0f}, 10.0f,
                     theme::BgCardAlt(), theme::BorderSubtle());
     theme::drawText(g, L"Current Balance", {x + 40.0f, y + 32.0f, 200.0f, 18.0f},
                     11.5f, theme::TextSecondary());
     theme::drawText(g, theme::toWide(bank::utils::formatCurrency(activeAccount_->getBalance())),
-                    {x + 40.0f, y + 52.0f, cardW - 80.0f, 30.0f}, 22.0f, theme::AccentEmerald(), true);
+                    {x + 40.0f, y + 52.0f, cardW - 80.0f, 30.0f}, 22.0f, theme::AccentNavy(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
-    theme::drawText(g, L"Quick Amount Presets", {x + 24.0f, y + 184.0f, cardW - 48.0f, 18.0f},
-                    11.5f, theme::TextMuted(), true);
+    theme::drawText(g, L"QUICK AMOUNTS", {x + 24.0f, y + 184.0f, cardW - 48.0f, 18.0f},
+                    11.0f, theme::TextSecondary(), true);
 }
 
 void ATMWindow::drawWithdrawPage(Gdiplus::Graphics& g, float x, float y, float w, float /*h*/) {
@@ -1689,34 +2059,35 @@ void ATMWindow::drawWithdrawPage(Gdiplus::Graphics& g, float x, float y, float w
         return;
     }
     const float cardW = std::min(660.0f, w);
-    theme::drawCard(g, {x, y, cardW, 368.0f}, 14.0f);
+    theme::drawCard(g, {x, y, cardW, 368.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     theme::drawCard(g, {x + 24.0f, y + 22.0f, cardW - 48.0f, 88.0f}, 10.0f,
                     theme::BgCardAlt(), theme::BorderSubtle());
     theme::drawText(g, L"Current Balance", {x + 40.0f, y + 30.0f, 200.0f, 18.0f},
                     11.5f, theme::TextSecondary());
     theme::drawText(g, theme::toWide(bank::utils::formatCurrency(activeAccount_->getBalance())),
-                    {x + 40.0f, y + 48.0f, 280.0f, 28.0f}, 21.0f, theme::TextPrimary(), true);
+                    {x + 40.0f, y + 48.0f, 280.0f, 28.0f}, 21.0f, theme::AccentNavy(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
     std::wstring policyLine;
-    Gdiplus::Color policyColor = theme::AccentCyan();
+    Gdiplus::Color policyColor = theme::AccentRoyal();
     if (auto* sav = dynamic_cast<bank::SavingsAccount*>(activeAccount_)) {
-        policyLine = theme::toWide("Max withdrawable now: " +
+        policyLine = theme::toWide("Max withdrawable: " +
                                    bank::utils::formatCurrency(sav->getAvailableForWithdrawal()) +
                                    " (Min balance floor: " +
                                    bank::utils::formatCurrency(sav->getMinimumBalance()) + ")");
         policyColor = theme::AccentEmerald();
     } else if (auto* chk = dynamic_cast<bank::CheckingAccount*>(activeAccount_)) {
-        policyLine = theme::toWide("Available incl. overdraft: " +
+        policyLine = theme::toWide("Available with overdraft: " +
                                    bank::utils::formatCurrency(chk->getAvailableFunds()) +
-                                   " | Flat overdraft fee: " +
+                                   " | Overdraft fee: " +
                                    bank::utils::formatCurrency(chk->getOverdraftFee()));
         policyColor = theme::AccentAmber();
     }
     theme::drawText(g, policyLine, {x + 40.0f, y + 80.0f, cardW - 80.0f, 22.0f}, 12.0f, policyColor, false);
 
-    theme::drawText(g, L"Quick Amount Presets", {x + 24.0f, y + 202.0f, cardW - 48.0f, 18.0f},
-                    11.5f, theme::TextMuted(), true);
+    theme::drawText(g, L"QUICK AMOUNTS", {x + 24.0f, y + 202.0f, cardW - 48.0f, 18.0f},
+                    11.0f, theme::TextSecondary(), true);
 }
 
 void ATMWindow::drawTransferPage(Gdiplus::Graphics& g, float x, float y, float w, float /*h*/) {
@@ -1724,7 +2095,7 @@ void ATMWindow::drawTransferPage(Gdiplus::Graphics& g, float x, float y, float w
         return;
     }
     const float cardW = std::min(680.0f, w);
-    theme::drawCard(g, {x, y, cardW, 472.0f}, 14.0f);
+    theme::drawCard(g, {x, y, cardW, 472.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     theme::drawCard(g, {x + 24.0f, y + 20.0f, cardW - 48.0f, 66.0f}, 10.0f,
                     theme::BgCardAlt(), theme::BorderSubtle());
@@ -1732,17 +2103,18 @@ void ATMWindow::drawTransferPage(Gdiplus::Graphics& g, float x, float y, float w
                                      " (" + activeAccount_->getAccountType() + ")"),
                     {x + 40.0f, y + 28.0f, cardW - 80.0f, 18.0f}, 12.0f, theme::TextSecondary());
     theme::drawText(g, theme::toWide("Balance: " + bank::utils::formatCurrency(activeAccount_->getBalance())),
-                    {x + 40.0f, y + 48.0f, cardW - 80.0f, 28.0f}, 19.0f, theme::AccentEmerald(), true);
+                    {x + 40.0f, y + 48.0f, cardW - 80.0f, 28.0f}, 19.0f, theme::AccentNavy(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
-    theme::drawText(g, L"Quick Select Destination Account", {x + 24.0f, y + 390.0f, cardW - 48.0f, 20.0f},
-                    11.5f, theme::TextMuted(), true);
+    theme::drawText(g, L"QUICK SELECT DESTINATION", {x + 24.0f, y + 390.0f, cardW - 48.0f, 20.0f},
+                    11.0f, theme::TextSecondary(), true);
 }
 
 void ATMWindow::drawMiniStatementPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
     if (!activeAccount_) {
         return;
     }
-    theme::drawCard(g, {x, y, w, h}, 14.0f);
+    theme::drawCard(g, {x, y, w, h}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     const auto records = atm_.getMiniStatement(activeAccount_->getAccountNumber(), 10);
     theme::drawText(g, theme::toWide("Last " + std::to_string(records.size()) +
                                      " Transactions for #" + activeAccount_->getAccountNumber()),
@@ -1757,37 +2129,37 @@ void ATMWindow::drawMiniStatementTable(Gdiplus::Graphics& g, const Gdiplus::Rect
     const float headerH = 30.0f;
     theme::fillRoundedRect(g, {area.X, area.Y, area.Width, headerH}, 6.0f, theme::BgCardAlt());
 
-    const float colTsW = 148.0f;
-    const float colTypeW = 122.0f;
-    const float colAmtW = 126.0f;
-    const float colBalW = 132.0f;
+    const bool showDetails = (area.Width >= 560.0f);
+    const float colTsW = showDetails ? area.Width * 0.22f : area.Width * 0.28f;
+    const float colTypeW = showDetails ? area.Width * 0.17f : area.Width * 0.23f;
+    const float colAmtW = showDetails ? area.Width * 0.17f : area.Width * 0.24f;
+    const float colBalW = showDetails ? area.Width * 0.18f : area.Width * 0.25f;
     const float colDetX = area.X + colTsW + colTypeW + colAmtW + colBalW;
-    const float colDetW = std::max(60.0f, area.X + area.Width - colDetX - 8.0f);
+    const float colDetW = std::max(0.0f, area.X + area.Width - colDetX - 8.0f);
 
     theme::drawText(g, L"TIMESTAMP", {area.X + 10.0f, area.Y, colTsW - 10.0f, headerH},
-                    10.5f, theme::TextMuted(), true);
+                    10.5f, theme::TextSecondary(), true);
     theme::drawText(g, L"TYPE", {area.X + colTsW, area.Y, colTypeW, headerH},
-                    10.5f, theme::TextMuted(), true);
+                    10.5f, theme::TextSecondary(), true);
     theme::drawText(g, L"AMOUNT", {area.X + colTsW + colTypeW, area.Y, colAmtW - 10.0f, headerH},
-                    10.5f, theme::TextMuted(), true, Gdiplus::StringAlignmentFar);
+                    10.5f, theme::TextSecondary(), true, Gdiplus::StringAlignmentFar);
     theme::drawText(g, L"BALANCE", {area.X + colTsW + colTypeW + colAmtW, area.Y, colBalW - 10.0f, headerH},
-                    10.5f, theme::TextMuted(), true, Gdiplus::StringAlignmentFar);
-    if (colDetW > 85.0f) {
+                    10.5f, theme::TextSecondary(), true, Gdiplus::StringAlignmentFar);
+    if (showDetails && colDetW > 60.0f) {
         theme::drawText(g, L"DETAILS", {colDetX + 8.0f, area.Y, colDetW, headerH},
-                        10.5f, theme::TextMuted(), true);
+                        10.5f, theme::TextSecondary(), true);
     }
 
     if (records.empty()) {
         theme::drawText(g, L"No transactions recorded yet.",
                         {area.X + 12.0f, area.Y + headerH + 20.0f, area.Width - 24.0f, 28.0f},
-                        13.0f, theme::TextMuted());
+                        13.0f, theme::TextSecondary());
         return;
     }
 
     const float rowH = std::min(38.0f, std::max(28.0f, (area.Height - headerH - 8.0f) / static_cast<float>(maxRows)));
     float ry = area.Y + headerH + 6.0f;
 
-    // Show newest first for better ATM readability
     std::size_t rowIdx = 0;
     for (auto it = records.rbegin(); it != records.rend() && rowIdx < maxRows; ++it, ++rowIdx) {
         if (ry + rowH > area.Y + area.Height + 2.0f) {
@@ -1801,26 +2173,42 @@ void ATMWindow::drawMiniStatementTable(Gdiplus::Graphics& g, const Gdiplus::Rect
         const Gdiplus::Color typeCol = transactionTypeColor(rec.type);
 
         theme::drawText(g, theme::toWide(rec.timestamp), {area.X + 10.0f, ry, colTsW - 12.0f, rowH},
-                        11.5f, theme::TextSecondary(), false, Gdiplus::StringAlignmentNear,
+                        11.0f, theme::TextSecondary(), false, Gdiplus::StringAlignmentNear,
                         Gdiplus::StringAlignmentCenter, L"Consolas");
 
-        theme::fillRoundedRect(g, {area.X + colTsW, ry + (rowH - 22.0f) / 2.0f, colTypeW - 12.0f, 22.0f}, 6.0f,
-                               Gdiplus::Color(35, typeCol.GetR(), typeCol.GetG(), typeCol.GetB()));
+        theme::fillRoundedRect(g, {area.X + colTsW, ry + (rowH - 22.0f) / 2.0f, std::max(44.0f, colTypeW - 10.0f), 22.0f}, 6.0f,
+                               Gdiplus::Color(24, typeCol.GetR(), typeCol.GetG(), typeCol.GetB()));
         theme::drawText(g, theme::toWide(rec.type),
-                        {area.X + colTsW, ry + (rowH - 22.0f) / 2.0f, colTypeW - 12.0f, 22.0f},
-                        10.5f, typeCol, true, Gdiplus::StringAlignmentCenter);
+                        {area.X + colTsW, ry + (rowH - 22.0f) / 2.0f, std::max(44.0f, colTypeW - 10.0f), 22.0f},
+                        10.0f, typeCol, true, Gdiplus::StringAlignmentCenter);
 
         theme::drawText(g, theme::toWide(bank::utils::formatCurrency(rec.amount)),
                         {area.X + colTsW + colTypeW, ry, colAmtW - 10.0f, rowH},
-                        12.0f, theme::TextPrimary(), true, Gdiplus::StringAlignmentFar);
+                        11.5f, theme::TextPrimary(), true, Gdiplus::StringAlignmentFar,
+                        Gdiplus::StringAlignmentCenter, L"Consolas");
 
         theme::drawText(g, theme::toWide(bank::utils::formatCurrency(rec.balanceAfter)),
                         {area.X + colTsW + colTypeW + colAmtW, ry, colBalW - 10.0f, rowH},
-                        12.0f, rec.balanceAfter < 0.0 ? theme::AccentDanger() : theme::TextSecondary(),
-                        false, Gdiplus::StringAlignmentFar);
+                        11.5f, rec.balanceAfter < 0.0 ? theme::AccentDanger() : theme::TextSecondary(),
+                        false, Gdiplus::StringAlignmentFar, Gdiplus::StringAlignmentCenter, L"Consolas");
 
-        if (colDetW > 85.0f) {
-            theme::drawText(g, theme::toWide(rec.details), {colDetX + 8.0f, ry, colDetW, rowH},
+        if (showDetails && colDetW > 60.0f) {
+            std::string displayDetails = rec.details;
+            for (const std::string prefix : {"From #", "To #"}) {
+                if (displayDetails.rfind(prefix, 0) == 0) {
+                    const std::size_t idStart = prefix.size();
+                    const std::size_t idEnd = displayDetails.find(' ', idStart);
+                    const std::string accNum = displayDetails.substr(
+                        idStart, idEnd == std::string::npos ? std::string::npos : idEnd - idStart);
+                    if (const auto* peer = atm_.findAccount(accNum)) {
+                        const std::string verb = (prefix == "From #") ? "From " : "To ";
+                        const std::string suffix = (idEnd == std::string::npos) ? "" : displayDetails.substr(idEnd);
+                        displayDetails = verb + peer->getAccountHolderName() + " (#" + accNum + ")" + suffix;
+                    }
+                    break;
+                }
+            }
+            theme::drawText(g, theme::toWide(displayDetails), {colDetX + 8.0f, ry, colDetW, rowH},
                             11.5f, theme::TextSecondary());
         }
         ry += rowH;
@@ -1830,12 +2218,12 @@ void ATMWindow::drawMiniStatementTable(Gdiplus::Graphics& g, const Gdiplus::Rect
 void ATMWindow::drawSavingsInterestPage(Gdiplus::Graphics& g, float x, float y, float w, float /*h*/) {
     auto* sav = dynamic_cast<bank::SavingsAccount*>(activeAccount_);
     if (!sav) {
-        theme::drawCard(g, {x, y, std::min(640.0f, w), 170.0f}, 14.0f);
-        theme::drawText(g, L"Checking Account Selected", {x + 24.0f, y + 24.0f, 400.0f, 26.0f},
-                        17.0f, theme::AccentAmber(), true);
+        theme::drawCard(g, {x, y, std::min(640.0f, w), 170.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
+        theme::drawText(g, L"Checking Account Active", {x + 24.0f, y + 24.0f, 400.0f, 26.0f},
+                        16.5f, theme::AccentAmber(), true);
         theme::drawText(g,
-                        L"Interest calculation and crediting are exclusive to SavingsAccount objects.\n"
-                        L"Checking accounts instead provide a 1,000.00 EGP overdraft credit facility.",
+                        L"Interest calculation applies to Savings accounts only.\n"
+                        L"Checking accounts include a 1,000.00 EGP overdraft credit limit.",
                         {x + 24.0f, y + 62.0f, std::min(580.0f, w - 48.0f), 72.0f},
                         13.0f, theme::TextSecondary(), false,
                         Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentNear);
@@ -1843,18 +2231,20 @@ void ATMWindow::drawSavingsInterestPage(Gdiplus::Graphics& g, float x, float y, 
     }
 
     // Summary Strip
-    theme::drawCard(g, {x, y, w, 92.0f}, 14.0f, theme::BgCardAlt(), theme::BorderSubtle());
+    theme::drawCard(g, {x, y, w, 92.0f}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"CURRENT SAVINGS BALANCE", {x + 24.0f, y + 18.0f, 260.0f, 18.0f},
                     11.0f, theme::TextSecondary(), true);
     theme::drawText(g, theme::toWide(bank::utils::formatCurrency(sav->getBalance())),
-                    {x + 24.0f, y + 38.0f, 320.0f, 36.0f}, 26.0f, theme::AccentEmerald(), true);
+                    {x + 24.0f, y + 38.0f, 320.0f, 36.0f}, 26.0f, theme::AccentNavy(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
     std::ostringstream rateStr;
     rateStr << std::fixed << std::setprecision(2) << (sav->getAnnualInterestRate() * 100.0) << "% APR";
     theme::drawText(g, L"ANNUAL INTEREST RATE", {x + w - 240.0f, y + 18.0f, 216.0f, 18.0f},
                     11.0f, theme::TextSecondary(), true, Gdiplus::StringAlignmentFar);
     theme::drawText(g, theme::toWide(rateStr.str()), {x + w - 240.0f, y + 38.0f, 216.0f, 36.0f},
-                    24.0f, theme::AccentCyan(), true, Gdiplus::StringAlignmentFar);
+                    24.0f, theme::AccentRoyal(), true, Gdiplus::StringAlignmentFar,
+                    Gdiplus::StringAlignmentCenter, L"Consolas");
 
     const float gap = 20.0f;
     const float halfW = (w - gap) / 2.0f;
@@ -1862,42 +2252,44 @@ void ATMWindow::drawSavingsInterestPage(Gdiplus::Graphics& g, float x, float y, 
     const float cardH = 212.0f;
 
     // Monthly Card
-    theme::drawCard(g, {x, cardY, halfW, cardH}, 14.0f);
+    theme::drawCard(g, {x, cardY, halfW, cardH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Projected Monthly Interest", {x + 24.0f, cardY + 22.0f, halfW - 48.0f, 24.0f},
                     15.0f, theme::TextPrimary(), true);
     theme::drawText(g, L"1 / 12 of annual yield on current balance",
                     {x + 24.0f, cardY + 46.0f, halfW - 48.0f, 18.0f}, 12.0f, theme::TextSecondary());
     theme::drawText(g, theme::toWide("+ " + bank::utils::formatCurrency(sav->calculateProjectedInterest(1.0 / 12.0))),
-                    {x + 24.0f, cardY + 78.0f, halfW - 48.0f, 40.0f}, 26.0f, theme::AccentCyan(), true);
+                    {x + 24.0f, cardY + 78.0f, halfW - 48.0f, 40.0f}, 24.0f, theme::AccentRoyal(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 
     // Annual Card
     const float rx = x + halfW + gap;
-    theme::drawCard(g, {rx, cardY, halfW, cardH}, 14.0f);
+    theme::drawCard(g, {rx, cardY, halfW, cardH}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
     theme::drawText(g, L"Projected Annual Interest", {rx + 24.0f, cardY + 22.0f, halfW - 48.0f, 24.0f},
                     15.0f, theme::TextPrimary(), true);
     theme::drawText(g, L"Full 1-year yield credited immediately",
                     {rx + 24.0f, cardY + 46.0f, halfW - 48.0f, 18.0f}, 12.0f, theme::TextSecondary());
     theme::drawText(g, theme::toWide("+ " + bank::utils::formatCurrency(sav->calculateProjectedInterest(1.0))),
-                    {rx + 24.0f, cardY + 78.0f, halfW - 48.0f, 40.0f}, 26.0f, theme::AccentEmerald(), true);
+                    {rx + 24.0f, cardY + 78.0f, halfW - 48.0f, 40.0f}, 24.0f, theme::AccentEmerald(), true,
+                    Gdiplus::StringAlignmentNear, Gdiplus::StringAlignmentCenter, L"Consolas");
 }
 
 void ATMWindow::drawAuditLogPage(Gdiplus::Graphics& g, float x, float y, float w, float h) {
-    theme::drawCard(g, {x, y, w, h}, 14.0f);
+    theme::drawCard(g, {x, y, w, h}, 14.0f, theme::BgCard(), theme::BorderSubtle(), true);
 
     const float listX = x + 18.0f;
     const float listY = y + 66.0f;
     const float listW = w - 36.0f;
     const float listH = h - 84.0f;
-    theme::drawCard(g, {listX, listY, listW, listH}, 10.0f, theme::BgInput(), theme::BorderSubtle());
+    theme::drawCard(g, {listX, listY, listW, listH}, 10.0f, theme::BgCardAlt(), theme::BorderSubtle());
 
     if (auditLines_.empty()) {
         theme::drawText(g, L"No matching audit log entries found.",
-                        {listX + 16.0f, listY + 18.0f, listW - 32.0f, 26.0f}, 13.0f, theme::TextMuted());
+                        {listX + 16.0f, listY + 18.0f, listW - 32.0f, 26.0f}, 13.0f, theme::TextSecondary());
         return;
     }
 
     const float rowH = 26.0f;
-    const int visibleRows = std::max(1, static_cast<int>((listH - 16.0f) / rowH));
+    const int visibleRows = getAuditVisibleRows();
     float ry = listY + 8.0f;
 
     for (int i = 0; i < visibleRows; ++i) {
@@ -1910,7 +2302,7 @@ void ATMWindow::drawAuditLogPage(Gdiplus::Graphics& g, float x, float y, float w
         const bool isSuccess = (line.find("[SUCCESS]") != std::string::npos);
 
         if (i % 2 == 1) {
-            theme::fillRoundedRect(g, {listX + 6.0f, ry, listW - 12.0f, rowH}, 4.0f, theme::BgTableRowAlt());
+            theme::fillRoundedRect(g, {listX + 6.0f, ry, listW - 12.0f, rowH}, 4.0f, theme::BgCard());
         }
 
         const Gdiplus::Color lineColor = isFailed
@@ -1934,22 +2326,22 @@ void ATMWindow::drawInputBoxes(Gdiplus::Graphics& g) {
         const bool isFocused = (box->hwnd != nullptr && box->hwnd == focused);
         theme::drawText(g, box->label,
                         {box->boxRect.X, box->boxRect.Y - 22.0f, box->boxRect.Width, 18.0f},
-                        12.0f, isFocused ? theme::AccentCyan() : theme::TextSecondary(), true);
+                        12.0f, isFocused ? theme::AccentNavy() : theme::TextSecondary(), true);
 
         theme::fillRoundedRect(g, box->boxRect, 8.0f, theme::BgInput());
         theme::drawRoundedRect(g, box->boxRect, 8.0f,
-                               isFocused ? theme::BorderActive() : theme::BorderSubtle(),
+                               isFocused ? theme::BorderActive() : theme::BorderInput(),
                                isFocused ? 1.8f : 1.0f);
     }
 }
 
 void ATMWindow::drawButtons(Gdiplus::Graphics& g) {
     for (const auto& btn : buttons_) {
-        const bool hovered = (btn.id == hoveredButtonId_);
-        const bool pressed = (btn.id == pressedButtonId_);
+        const bool hovered = btn.enabled && (btn.id == hoveredButtonId_);
+        const bool pressed = btn.enabled && (btn.id == pressedButtonId_);
 
-        Gdiplus::Color fill = theme::BgCardAlt();
-        Gdiplus::Color border = theme::BorderSubtle();
+        Gdiplus::Color fill = theme::BgCard();
+        Gdiplus::Color border = theme::BorderInput();
         Gdiplus::Color textColor = theme::TextPrimary();
         float radius = 9.0f;
         float fontSize = 13.5f;
@@ -1958,58 +2350,69 @@ void ATMWindow::drawButtons(Gdiplus::Graphics& g) {
 
         switch (btn.style) {
             case ButtonStyle::Primary:
-                fill = pressed ? theme::AccentEmeraldHover()
-                               : (hovered ? theme::AccentEmeraldHover() : theme::AccentEmerald());
+                fill = pressed ? theme::AccentNavyPressed()
+                               : (hovered ? theme::AccentNavyHover() : theme::AccentNavy());
                 border = fill;
-                textColor = theme::BgCanvas();
+                textColor = theme::TextOnDark();
                 break;
-            case ButtonStyle::Cyan:
-                fill = pressed ? theme::AccentCyanHover()
-                               : (hovered ? theme::AccentCyanHover() : theme::AccentCyan());
+            case ButtonStyle::Royal:
+                fill = pressed ? theme::AccentNavy()
+                               : (hovered ? theme::AccentRoyalHover() : theme::AccentRoyal());
                 border = fill;
-                textColor = theme::BgCanvas();
+                textColor = theme::TextOnDark();
                 break;
             case ButtonStyle::Danger:
                 fill = pressed ? theme::AccentDangerHover()
-                               : (hovered ? theme::AccentDangerHover() : Gdiplus::Color(40, 239, 68, 68));
+                               : (hovered ? theme::AccentDanger() : Gdiplus::Color(255, 254, 242, 242));
                 border = theme::AccentDanger();
-                textColor = hovered ? theme::TextPrimary() : theme::AccentDanger();
+                textColor = (hovered || pressed) ? theme::TextOnDark() : theme::AccentDanger();
                 break;
             case ButtonStyle::Secondary:
-                fill = pressed ? theme::BgInput() : (hovered ? theme::BgCardAlt() : theme::BgCard());
-                border = hovered ? theme::AccentCyan() : theme::BorderSubtle();
-                textColor = theme::TextPrimary();
+                fill = pressed ? theme::BgCanvas() : (hovered ? theme::BgCardAlt() : theme::BgCard());
+                border = hovered ? theme::AccentRoyal() : theme::BorderInput();
+                textColor = hovered ? theme::AccentNavy() : theme::TextPrimary();
                 break;
             case ButtonStyle::Nav:
-                fill = btn.active ? Gdiplus::Color(40, 16, 185, 129)
-                                  : (hovered ? theme::BgCard() : Gdiplus::Color(0, 0, 0, 0));
-                border = btn.active ? theme::AccentEmerald() : Gdiplus::Color(0, 0, 0, 0);
-                textColor = btn.active ? theme::AccentEmerald()
-                                       : (hovered ? theme::TextPrimary() : theme::TextSecondary());
+                fill = btn.active ? theme::BgSidebarCard()
+                                  : (hovered ? theme::BgSidebarHover() : Gdiplus::Color(0, 0, 0, 0));
+                border = Gdiplus::Color(0, 0, 0, 0);
+                textColor = btn.active ? theme::TextOnDark()
+                                       : (hovered ? theme::TextOnDark() : theme::TextOnDarkMuted());
                 align = Gdiplus::StringAlignmentNear;
                 fontSize = 13.5f;
                 break;
             case ButtonStyle::Keypad:
-                fill = pressed ? theme::AccentEmerald()
-                               : (hovered ? theme::BgCardAlt() : theme::BgInput());
-                border = hovered ? theme::AccentCyan() : theme::BorderSubtle();
-                textColor = pressed ? theme::BgCanvas() : theme::TextPrimary();
-                fontSize = 20.0f;
-                radius = 12.0f;
+                fill = pressed ? theme::AccentNavy()
+                               : (hovered ? theme::AccentRoyalSoft() : theme::BgCardAlt());
+                border = hovered ? theme::AccentRoyal() : theme::BorderInput();
+                textColor = pressed ? theme::TextOnDark() : theme::AccentNavy();
+                fontSize = 19.0f;
+                radius = 10.0f;
                 break;
             case ButtonStyle::Chip:
-                fill = pressed ? theme::BgInput() : (hovered ? theme::BgCardAlt() : theme::BgInput());
-                border = hovered ? theme::AccentCyan() : theme::BorderSubtle();
-                textColor = hovered ? theme::AccentCyan() : theme::TextSecondary();
+                fill = pressed ? theme::AccentRoyalSoft()
+                               : (hovered ? theme::AccentRoyalSoft() : theme::BgCardAlt());
+                border = hovered ? theme::AccentRoyal() : theme::BorderSubtle();
+                textColor = hovered ? theme::AccentRoyal() : theme::TextSecondary();
                 fontSize = 12.0f;
                 bold = false;
                 radius = 8.0f;
                 break;
         }
 
+        if (!btn.enabled) {
+            fill = theme::BgCardAlt();
+            border = theme::BorderSubtle();
+            textColor = theme::TextMuted();
+        }
+
         theme::fillRoundedRect(g, btn.rect, radius, fill);
         if (border.GetA() > 0) {
             theme::drawRoundedRect(g, btn.rect, radius, border, btn.active ? 1.4f : 1.0f);
+        }
+        if (btn.style == ButtonStyle::Nav && btn.active) {
+            theme::fillRoundedRect(g, {btn.rect.X, btn.rect.Y + 8.0f, 3.5f, btn.rect.Height - 16.0f},
+                                   2.0f, theme::AccentSky());
         }
 
         Gdiplus::RectF textRect = btn.rect;

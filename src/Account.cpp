@@ -92,6 +92,29 @@ void Account::unlock() {
     failedPinAttempts_ = 0;
 }
 
+void Account::lock() {
+    locked_ = true;
+}
+
+void Account::updateDetails(const std::string& newHolderName,
+                            const std::string& newPin,
+                            double newBalance) {
+    const std::string sanitized = utils::sanitizeField(newHolderName);
+    if (sanitized.empty()) {
+        throw InvalidInputException("Account holder name cannot be empty.");
+    }
+    const std::string cleanedPin = utils::trim(newPin);
+    if (!utils::isValidPin(cleanedPin)) {
+        throw InvalidPinException("PIN must be exactly 4 digits.");
+    }
+    if (!std::isfinite(newBalance)) {
+        throw InvalidAmountException("Balance must be a finite number.");
+    }
+    accountHolderName_ = sanitized;
+    pin_ = cleanedPin;
+    balance_ = newBalance;
+}
+
 const std::string& Account::getAccountNumber() const {
     return accountNumber_;
 }

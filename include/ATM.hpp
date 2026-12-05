@@ -50,6 +50,13 @@ public:
     void transfer(Account& source, const std::string& targetAccountNumber, double amount);
     double applySavingsInterest(SavingsAccount& savings, double fractionOfYear = 1.0);
     void unlockAccount(const std::string& accountNumber, const std::string& adminPin);
+    bool verifyAdminPin(const std::string& adminPin);
+    const std::string& getAdminPin() const;
+    void adminUpdateAccount(const std::string& accountNumber,
+                            const std::string& newHolderName,
+                            const std::string& newPin,
+                            double newBalance,
+                            bool locked);
 
     std::string compareAccounts(const std::string& firstAccountNumber,
                                 const std::string& secondAccountNumber) const;

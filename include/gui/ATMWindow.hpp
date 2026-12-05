@@ -12,7 +12,7 @@ namespace bank::gui {
 
 /**
  * @brief Native Win32 + GDI+ desktop GUI window for the Bank Account & ATM Simulator.
- *        Renders a modern dark fintech interface and delegates all domain logic to bank::ATM.
+ *        Renders a clean white and navy blue interface and delegates all domain logic to bank::ATM.
  */
 class ATMWindow {
 public:
@@ -28,6 +28,8 @@ public:
 private:
     enum class Page {
         Login,
+        AdminLogin,
+        AdminUsers,
         CreateAccount,
         CompareAccounts,
         AdminUnlock,
@@ -41,13 +43,22 @@ private:
     };
 
     enum class ButtonStyle {
-        Primary,    // Emerald filled
-        Secondary,  // Elevated dark with border
-        Cyan,       // Cyan accent
-        Danger,     // Red filled
+        Primary,    // Deep Navy filled
+        Secondary,  // Crisp white with subtle border
+        Royal,      // Royal Blue accent
+        Danger,     // Red outline / filled
         Nav,        // Sidebar navigation item
         Keypad,     // Numeric PIN keypad button
         Chip        // Quick amount / demo pill
+    };
+
+    struct LayoutMetrics {
+        float sideW = 240.0f;
+        float contentX = 264.0f;
+        float contentW = 800.0f;
+        float contentY = 120.0f;
+        float contentH = 580.0f;
+        bool hasToast = false;
     };
 
     enum class ToastLevel {
@@ -97,6 +108,10 @@ private:
     void enableDarkTitleBar();
 
     // Navigation & state
+    float logicalWidth() const { return static_cast<float>(clientWidth_) / dpiScale_; }
+    float logicalHeight() const { return static_cast<float>(clientHeight_) / dpiScale_; }
+    LayoutMetrics getLayoutMetrics() const;
+    int getAuditVisibleRows() const;
     void setPage(Page page, bool clearToast = true);
     void setToast(ToastLevel level, const std::string& message);
     void clearInputs();
@@ -117,6 +132,11 @@ private:
     // Actions (all delegate to bank::ATM with full try/catch)
     void submitCurrentPage();
     void handleLoginSubmit();
+    void handleAdminLoginSubmit();
+    void handleAdminLogout();
+    void selectAdminEditAccount(const std::string& accNum);
+    void handleAdminSaveEditSubmit();
+    void handleAdminToggleLock();
     void handleCreateAccountSubmit();
     void handleCompareSubmit();
     void handleAdminUnlockSubmit();
@@ -134,6 +154,8 @@ private:
     void drawPageContent(Gdiplus::Graphics& g, float contentX, float contentY,
                          float contentW, float contentH);
     void drawLoginPage(Gdiplus::Graphics& g, float x, float y, float w, float h);
+    void drawAdminLoginPage(Gdiplus::Graphics& g, float x, float y, float w, float h);
+    void drawAdminUsersPage(Gdiplus::Graphics& g, float x, float y, float w, float h);
     void drawCreateAccountPage(Gdiplus::Graphics& g, float x, float y, float w, float h);
     void drawComparePage(Gdiplus::Graphics& g, float x, float y, float w, float h);
     void drawAdminUnlockPage(Gdiplus::Graphics& g, float x, float y, float w, float h);
@@ -158,6 +180,9 @@ private:
 
     bank::ATM& atm_;
     bank::Account* activeAccount_ = nullptr;
+    bool adminAuthenticated_ = false;
+    std::string adminSelectedAccount_;
+    int usersScrollOffset_ = 0;
 
     HWND hwnd_ = nullptr;
     HINSTANCE instance_ = nullptr;
@@ -167,6 +192,7 @@ private:
 
     int clientWidth_ = 1160;
     int clientHeight_ = 730;
+    float dpiScale_ = 1.0f;
 
     Page currentPage_ = Page::Login;
     bool createSavingsSelected_ = true;
