@@ -1,6 +1,6 @@
 # Bank Account & ATM Transaction Simulator (C++17)
 
-An interactive **Bank Account & ATM Transaction Simulator** written in modern C++17 demonstrating Object-Oriented Programming (abstraction, inheritance, runtime polymorphism), operator overloading, strict input validation & custom exception handling, file persistence, and timestamped audit logging.
+An interactive **Bank Account & ATM Transaction Simulator** written in C++17 demonstrating Object-Oriented Programming (abstraction, inheritance, runtime polymorphism), operator overloading, input validation, custom exceptions, file persistence, and timestamped audit logging.
 
 ---
 
@@ -10,6 +10,10 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
 .
 ├── CMakeLists.txt
 ├── README.md
+├── build_vs/Release/
+│   ├── atm_gui.exe           # Prebuilt Windows Desktop GUI
+│   ├── atm_simulator.exe     # Prebuilt Console CLI
+│   └── test_bank_system.exe  # Prebuilt Unit Test Runner
 ├── include/
 │   ├── ATM.hpp
 │   ├── Account.hpp
@@ -44,93 +48,121 @@ An interactive **Bank Account & ATM Transaction Simulator** written in modern C+
 
 ---
 
-## Key Features Implemented
+## Key Features
 
 1. **OOP Architecture & Polymorphism**
    - **`Account` (Abstract Base Class)**: Holds `accountNumber_`, `accountHolderName_`, `balance_`, `pin_`, `failedPinAttempts_`, and `locked_`; defines pure virtual `withdraw()`, `getAccountType()`, and `serialize()`, plus virtual `deposit()`, `formatSummary()`, and `displayDetails()`.
-   - **`SavingsAccount`**: Enforces a minimum balance (`500.00 EGP` default) during withdrawals/transfers and supports annual/monthly interest calculation & application (`5.00%` annual default).
-   - **`CheckingAccount`**: Supports overdraft up to `-1,000.00 EGP` with an automatic `35.00 EGP` flat overdraft fee charged whenever a withdrawal or transfer enters or extends an overdraft.
-   - **`ATM`**: Central controller handling authentication, account creation, deposits, withdrawals, atomic transfers, mini-statements, account comparisons, admin unlock, and persistence.
+   - **`SavingsAccount`**: Enforces a `500.00 EGP` minimum balance floor during withdrawals/transfers and supports monthly/annual compound interest (`5.00% APR` default).
+   - **`CheckingAccount`**: Provides an overdraft credit limit up to `-1,000.00 EGP` with a `35.00 EGP` flat overdraft fee whenever a withdrawal or transfer enters or extends an overdraft.
+   - **`ATM`**: Central controller managing authentication, account creation, deposits, withdrawals, atomic transfers, mini-statements, account comparisons, admin management, and disk persistence.
 
 2. **Operator Overloading**
-   - `operator<<`: Polymorphically formats account summary and balance in `EGP` (e.g., `5,000.00 EGP`).
+   - `operator<<`: Formats account summaries and balances in `EGP`.
    - `operator==` / `operator!=`: Compares account identity by account number (prevents duplicate accounts and self-transfers).
    - `operator<` / `operator>` / `operator<=` / `operator>=`: Compares account balances.
 
-3. **Validation & Custom Exception Hierarchy**
-   - Custom exceptions inheriting `std::runtime_error` (`BankException`, `InsufficientFundsException`, `InvalidAmountException`, `InvalidPinException`, `AccountLockedException`, `AccountNotFoundException`, `DuplicateAccountException`, `InvalidInputException`, `PersistenceException`).
-   - Strict numeric parsing prevents crashes or infinite input loops when non-numeric text (e.g., `"abc"`, `"12xyz"`) is entered.
-   - 3 consecutive incorrect PIN entries automatically lock the account and persist the lock state across restarts until unlocked by an administrator.
+3. **Validation & Custom Exceptions**
+   - Custom exception hierarchy inheriting `std::runtime_error` (`BankException`, `InsufficientFundsException`, `InvalidAmountException`, `InvalidPinException`, `AccountLockedException`, `AccountNotFoundException`, `DuplicateAccountException`, `InvalidInputException`, `PersistenceException`).
+   - Strict numeric parsing rejects non-numeric inputs safely.
+   - 3 consecutive incorrect PIN attempts lock the account and persist the locked state across restarts until unlocked by an administrator.
 
 4. **Persistence & Audit Logging**
-   - **`accounts.txt`**: Saves and reloads all accounts, balances, failed PIN attempt counts, and lock flags.
-   - **`transactions.txt`**: Persists structured transaction history used for each account's Mini-Statement (last 10 transactions).
-   - **`audit.txt`**: Appends timestamped `[YYYY-MM-DD HH:MM:SS] [SUCCESS|FAILED] [EVENT]` records for every login, lockout, unlock, deposit, withdrawal, transfer, account creation, and validation failure.
+   - **`accounts.txt`**: Persists all accounts, balances, failed PIN attempt counts, and lock flags.
+   - **`transactions.txt`**: Persists transaction records used for each account's Mini-Statement.
+   - **`audit.txt`**: Appends timestamped `[YYYY-MM-DD HH:MM:SS] [SUCCESS|FAILED] [EVENT]` entries for every login, lockout, unlock, admin edit, deposit, withdrawal, transfer, account creation, and validation failure.
 
-5. **Native Windows Desktop GUI (`atm_gui.exe`)**
-   - Built with pure C++17 + **Win32 API & GDI+** (zero external libraries or downloads) in a modern dark fintech theme (`Segoe UI`, rounded cards, double-buffered rendering, Windows dark title bar).
-   - Shares the exact same `bank_core` library and data files (`accounts.txt`, `transactions.txt`, `audit.txt`) with the console application (`atm_simulator.exe`).
-   - Features an interactive on-screen **PIN Keypad** (+ full keyboard support), clickable demo account presets, quick amount chips (`100`–`5,000 EGP`), polymorphic Overview & Details dashboard, Mini-Statement table, Savings Interest calculator, Compare Accounts (`==`/`<`) screen, Admin Unlock panel, and an in-app scrollable **Audit Log Viewer**.
+5. **Responsive White & Navy Windows Desktop GUI (`atm_gui.exe`)**
+   - Built with C++17 + **Win32 API & GDI+** (zero external dependencies) with DPI-aware scaling, double-buffered rendering, and a clean white and deep navy blue theme.
+   - Shares the same `bank_core` library and data files (`accounts.txt`, `transactions.txt`, `audit.txt`) as the console application (`atm_simulator.exe`).
 
 ---
 
-## Build & Run Instructions
+## Quick Start (Prebuilt Binaries)
 
-### Option 1: CMake + Ninja (Recommended)
+Run directly from the repository root in PowerShell:
+
+```powershell
+# Launch the Desktop GUI
+.\build_vs\Release\atm_gui.exe
+
+# Or launch the Console CLI
+.\build_vs\Release\atm_simulator.exe
+
+# Or run the Unit Tests
+.\build_vs\Release\test_bank_system.exe
+```
+
+---
+
+## Build from Source
+
+### Option 1: Visual Studio 2022 / MSVC + CMake (Recommended on Windows)
+
+```powershell
+cmake -B build_vs -G "Visual Studio 17 2022"
+cmake --build build_vs --config Release
+ctest --test-dir build_vs -C Release --output-on-failure
+```
+
+### Option 2: CMake + Ninja (MinGW64 / UCRT64 with C++17 `<filesystem>`)
 
 ```powershell
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=g++
 cmake --build build
 ctest --test-dir build --output-on-failure
-
-# Launch the Desktop GUI
-.\build\atm_gui.exe
-
-# Or launch the Console CLI
-.\build\atm_simulator.exe
-```
-
-### Option 2: Direct `g++` Compilation
-
-Console CLI:
-
-```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Iinclude src/Utils.cpp src/Transaction.cpp src/AuditLogger.cpp src/Account.cpp src/SavingsAccount.cpp src/CheckingAccount.cpp src/ATM.cpp src/main.cpp -o atm_simulator.exe
-.\atm_simulator.exe
-```
-
-Desktop GUI (Windows / MinGW64):
-
-```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -DUNICODE -D_UNICODE -mwindows -Iinclude src/Utils.cpp src/Transaction.cpp src/AuditLogger.cpp src/Account.cpp src/SavingsAccount.cpp src/CheckingAccount.cpp src/ATM.cpp src/gui/ATMWindow.cpp src/gui/main_gui.cpp -o atm_gui.exe -lgdiplus -lcomctl32 -ldwmapi -lgdi32 -luser32
-.\atm_gui.exe
-```
-
-To compile and run tests directly with `g++`:
-
-```powershell
-g++ -std=c++17 -Wall -Wextra -Wpedantic -Iinclude src/Utils.cpp src/Transaction.cpp src/AuditLogger.cpp src/Account.cpp src/SavingsAccount.cpp src/CheckingAccount.cpp src/ATM.cpp tests/test_bank_system.cpp -o test_bank_system.exe
-.\test_bank_system.exe
 ```
 
 ---
 
-## Default Demo Accounts & Admin PIN
+## Team & Default Demo Accounts
 
-On first run (when `accounts.txt` does not yet exist), the simulator seeds three sample accounts:
+On first run (when `accounts.txt` does not exist), the simulator seeds five team accounts:
 
 | Account # | Type | Holder | PIN | Initial Balance |
 | :--- | :--- | :--- | :--- | :--- |
-| `1001` | Savings | Ahmed Hassan | `1234` | `5,000.00 EGP` |
-| `2001` | Checking | Sara Mohamed | `4321` | `1,500.00 EGP` |
-| `1002` | Savings | Omar Khaled | `5678` | `2,500.00 EGP` |
+| `1001` | Savings | مازن عبد الرحيم محمد | `1234` | `5,000.00 EGP` |
+| `2001` | Checking | منه محمد علي عبد اللطيف | `4321` | `1,500.00 EGP` |
+| `1002` | Savings | أحمد شريف عبد الصانع | `5678` | `2,500.00 EGP` |
+| `2002` | Checking | آيه مصطفي السيد | `2468` | `3,000.00 EGP` |
+| `1003` | Savings | يوستينا عماد ميخائيل | `1357` | `4,200.00 EGP` |
 
-- **Administrator Unlock PIN**: `9999`
+- **Administrator PIN**: `9999`
 
 ---
 
-## Deliverables & Documentation
+## User Guide
+
+### 1. Customer Sign In
+1. Open `atm_gui.exe`. You start on the **ATM Sign In** tab.
+2. Enter your **Account Number** and **4-Digit PIN** using your keyboard or the on-screen **PIN Keypad**, or click any card under **Team Demo Accounts (Click to Fill)** to auto-fill the account number.
+3. Click **Sign In to ATM** (or press `Enter`).
+4. Entering an incorrect PIN 3 times in a row locks the account until an administrator unlocks it.
+
+### 2. Customer Banking Operations
+Once signed in, use the left sidebar to switch between tabs:
+
+- **Overview & Details**: Displays your current balance, account summary, account policy rules (minimum balance or overdraft limit), recent transactions, and quick-action buttons.
+- **Deposit Funds**: Enter a positive amount or click a quick-amount chip (`+100` to `+5000 EGP`) and click **Confirm Cash Deposit**.
+- **Withdraw Funds**: Enter an amount or select a preset. Savings accounts cannot drop below `500.00 EGP`; Checking accounts can use up to `1,000.00 EGP` overdraft (with a `35.00 EGP` fee when triggered).
+- **Transfer Funds**: Enter a destination account number (or click a quick-select destination pill), enter the transfer amount, and click **Execute Transfer**. Self-transfers are blocked automatically.
+- **Mini-Statement**: Shows the last 10 transactions (`TIMESTAMP`, `TYPE`, `AMOUNT`, `BALANCE`, `DETAILS`). Transfers display the counterparty's full name and account number (e.g., `From مازن عبد الرحيم محمد (#1001)`).
+- **Savings Interest**: Available for Savings accounts. Previews `5.00% APR` monthly (`1/12 yr`) and annual (`1 yr`) interest and lets you apply either immediately.
+- **Sign Out / Switch**: Ends the current customer session and returns to the sign-in screen.
+
+### 3. Administrator Mode
+1. On the pre-login sidebar, select **Admin Sign In**.
+2. Enter the Administrator PIN (default: `9999`) via keyboard or the PIN keypad and click **Sign In as Administrator**.
+3. Inside the Admin workspace, you have five management tabs:
+   - **Users & Edit**: Lists all registered accounts with their number, type, holder name, balance, and lock status. Click any user row to load it into the **Edit Account** panel on the right, where you can update the **Account Holder Name**, **4-Digit PIN**, **Balance (EGP)**, or toggle **Lock / Unlock Account**.
+   - **Create Account**: Choose **Savings Account** or **Checking Account**, fill in the new account number (3–12 digits), holder name, 4-digit PIN, and initial deposit, then click **Open Account**.
+   - **Compare Accounts**: Enter two account numbers to compare their identity (`==`) and balances (`<` / `>`).
+   - **Unlock Account**: Enter a locked account number (or click a locked account chip) and click **Unlock Account** to reset failed PIN attempts and restore access.
+   - **Audit Log**: Browse timestamped security and transaction logs from `audit.txt`, filter by **All Events** or **Failed Only**, and scroll with the mouse wheel or **Up / Down** buttons.
+4. Click **Sign Out Admin** at the bottom of the sidebar when finished.
+
+---
+
+## Documentation
 
 - **Class Diagram**: [`docs/class_diagram.md`](docs/class_diagram.md) and [`docs/class_diagram.puml`](docs/class_diagram.puml)
 - **User Test Script**: [`docs/user_test_script.md`](docs/user_test_script.md)
-
